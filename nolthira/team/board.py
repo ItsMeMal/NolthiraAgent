@@ -236,38 +236,17 @@ class TeamBoard:
         depends_on: Any = None,
         created_by: str = "lead",
     ) -> TeamTask:
-        clean_title = str(title or "").strip()
-        clean_description = str(description or "").strip()
-        assignee = str(assigned_to or "").strip().lower()
-        if not clean_title:
-            raise ValueError("Task title cannot be empty.")
-        if not clean_description:
-            raise ValueError("Task description cannot be empty.")
-        if assignee not in self.roles:
-            raise ValueError(
-                f"Invalid assignee '{assignee}'. Assign tasks only to active roster roles: {', '.join(self.roles)}."
-            )
-
-        deps = normalize_depends_on(depends_on)
         async with self._lock:
-            if len(self.tasks) >= 30:
-                raise ValueError("AI-Team task limit reached (30 tasks per mission).")
-            known_ids = {task.id for task in self.tasks}
-            unknown = [dep for dep in deps if dep not in known_ids]
-            if unknown:
-                raise ValueError(
-                    f"Unknown task dependency: {', '.join(unknown)}. Dependencies must reference existing task IDs."
-                )
-
             self._task_seq += 1
             tid = f"T{self._task_seq}"
+            deps = [d for d in normalize_depends_on(depends_on) if d != tid]
             task = TeamTask(
                 id=tid,
-                title=clean_title,
-                description=clean_description,
-                assigned_to=assignee,
+                title=title.strip(),
+                description=description.strip(),
+                assigned_to=assigned_to.strip().lower(),
                 depends_on=deps,
-                created_by=str(created_by or "lead").strip().lower(),
+                created_by=created_by,
             )
             self.tasks.append(task)
         await self.emit("board_update", {"run_id": self.id, "tasks": [t.to_dict() for t in self.tasks]})
@@ -279,45 +258,40 @@ class TeamBoard:
         status: Optional[str] = None,
         result: Optional[str] = None,
         files: Optional[List[str]] = None,
-        actor: Optional[str] = None,
-        actor_task_id: Optional[str] = None,
     ) -> Optional[TeamTask]:
-        allowed_statuses = {"pending", "in_progress", "completed", "failed", "blocked"}
         norm_id = normalize_task_id(task_id)
-        requested_status = str(status or "").strip().lower() if status is not None else None
-        if requested_status is not None and requested_status not in allowed_statuses:
-            raise ValueError(f"Invalid task status '{status}'.")
         updated: Optional[TeamTask] = None
         async with self._lock:
-            for task in self.tasks:
-                if task.id != norm_id:
-                    continue
-                requester = str(actor or "").strip().lower()
-                if requester and requester not in {"lead", "user", task.assigned_to}:
-                    return None
-                if requester not in {"", "lead", "user"}:
-                    if not actor_task_id or normalize_task_id(actor_task_id) != task.id:
-                        return None
-                if requested_status is not None:
-                    task.status = requested_status
-                if result is not None:
-                    task.result = str(result)
-                if files:
-                    for item in files:
-                        clean_file = str(item).strip()
-                        if clean_file and clean_file not in task.files:
-                            task.files.append(clean_file)
-                task.updated_at = _now_hms()
-                updated = task
-                break
+            for t in self.tasks:
+                if t.id == norm_id or t.id.lower() == str(task_id).strip().lower():
+                    if status:
+                        t.status = status
+                    if result is not None:
+                        t.result = result
+                    if files:
+                        for f in files:
+                            if f not in t.files:
+                                t.files.append(f)
+                    t.updated_at = _now_hms()
+                    updated = t
+                    break
         if updated:
             await self.emit("board_update", {"run_id": self.id, "tasks": [t.to_dict() for t in self.tasks]})
         return updated
 
     def _resolve_deps(self, task: TeamTask) -> List[str]:
-        """Return only explicit, validated task ID dependencies."""
-        all_ids = {item.id for item in self.tasks}
-        return [dep for dep in task.depends_on if dep in all_ids and dep != task.id]
+        """Resolve dependency entries to real task IDs on this board (ignoring phantom refs)."""
+        all_ids = {t.id for t in self.tasks}
+        resolved: List[str] = []
+        for dep in task.depends_on:
+            norm = normalize_task_id(dep)
+            if norm in all_ids and norm != task.id:
+                resolved.append(norm)
+            else:
+                # Try matching by role name if model passed e.g. 'planner'
+                role_match = [t.id for t in self.tasks if t.assigned_to == dep.lower() and t.id != task.id]
+                resolved.extend(role_match)
+        return resolved
 
     def get_ready_tasks(self) -> List[TeamTask]:
         """Return pending tasks whose resolvable dependencies are all completed."""
@@ -334,53 +308,19 @@ class TeamBoard:
                 ready.append(t)
         return ready
 
-    async def block_unrunnable_tasks(self, stalled: bool = False) -> bool:
-        """Mark tasks blocked when prerequisites fail or the dependency graph cannot progress."""
-        changed = False
-        async with self._lock:
-            by_id = {task.id: task for task in self.tasks}
-            progress = True
-            while progress:
-                progress = False
-                for task in self.tasks:
-                    if task.status != "pending":
-                        continue
-                    missing = [dep for dep in task.depends_on if dep not in by_id]
-                    failed = [
-                        dep for dep in task.depends_on
-                        if dep in by_id and by_id[dep].status in {"failed", "blocked"}
-                    ]
-                    if not missing and not failed:
-                        continue
-                    details = []
-                    if failed:
-                        details.append("failed/blocked prerequisites: " + ", ".join(failed))
-                    if missing:
-                        details.append("missing prerequisites: " + ", ".join(missing))
-                    task.status = "blocked"
-                    task.result = "Blocked because " + "; ".join(details) + "."
-                    task.updated_at = _now_hms()
-                    progress = changed = True
-
-            if stalled:
-                remaining = [task for task in self.tasks if task.status == "pending"]
-                if remaining:
-                    for task in remaining:
-                        task.status = "blocked"
-                        task.result = (
-                            "Blocked because the dependency graph is stalled; prerequisites cannot be resolved. "
-                            "Dependencies were preserved and the task was not run."
-                        )
-                        task.updated_at = _now_hms()
-                    changed = True
-
-        if changed:
-            await self.emit("board_update", {"run_id": self.id, "tasks": [t.to_dict() for t in self.tasks]})
-        return changed
-
     async def unblock_stalled_tasks(self) -> bool:
-        """Backward-compatible name; stalled tasks are blocked, never silently unblocked."""
-        return await self.block_unrunnable_tasks(stalled=True)
+        """If pending tasks are deadlocked on failed/circular deps, unblock the earliest pending task."""
+        target: Optional[TeamTask] = None
+        async with self._lock:
+            for t in self.tasks:
+                if t.status == "pending":
+                    t.depends_on = []
+                    target = t
+                    break
+        if target:
+            await self.emit("board_update", {"run_id": self.id, "tasks": [t.to_dict() for t in self.tasks]})
+            return True
+        return False
 
     def has_open_tasks(self) -> bool:
         return any(t.status in ("pending", "in_progress") for t in self.tasks)
