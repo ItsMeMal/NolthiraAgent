@@ -5,7 +5,6 @@ import signal
 import asyncio
 import argparse
 from pathlib import Path
-from typing import Optional
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -22,7 +21,6 @@ from .mcp import MCPManager
 from .plugins import PluginManager
 from .gateways import GatewayManager
 from .security import SecurityGuard
-from .security.terminal_permissions import TerminalPermissionManager
 from .updater import check_for_update, perform_update
 from .tools import create_default_registry
 from .core import LLMClient, NolthiraAgent, get_mode, cycle_mode
@@ -74,15 +72,6 @@ pt_style = Style.from_dict({
     'bottom-toolbar': 'bg:#0f172a #94a3b8',
     'bottom-toolbar.key': '#00ffd7 bold',
     'bottom-toolbar.sep': '#334155',
-    'busy-toolbar': 'bg:#0f172a #94a3b8',
-    'busy-toolbar.title': 'bg:#0f172a #00ffd7 bold',
-    'busy-toolbar.state': 'bg:#0f172a #fbbf24 bold',
-    'busy-toolbar.meta': 'bg:#0f172a #94a3b8',
-    'busy-toolbar.active': 'bg:#0f172a #38bdf8',
-    'busy-toolbar.done': 'bg:#0f172a #22c55e bold',
-    'busy-toolbar.error': 'bg:#0f172a #fb7185 bold',
-    'busy-toolbar.queued': 'bg:#0f172a #fbbf24 bold',
-    'busy-toolbar.hint': 'bg:#0f172a #64748b',
     'completion-menu.completion': 'bg:#1e1e2e #cdd6f4',
     'completion-menu.completion.current': 'bg:#00d7af #11111b bold',
     'completion-menu.meta.completion': 'bg:#181825 #94a3b8',
@@ -212,7 +201,7 @@ async def main_async():
     active_mode = get_mode(args.mode or config.AGENT_MODE).id
 
     # Dedicated UI controller for collision-free live streaming & spinners
-    ui_controller = AgentUIController(model_name=llm.model, console_instance=console, mode_id=active_mode, provider_name=active_provider.name)
+    ui_controller = AgentUIController(model_name=llm.model, console_instance=console, mode_id=active_mode)
     llm.on_usage = ui_controller.on_usage
 
     # Subagent orchestrator manager
@@ -227,9 +216,6 @@ async def main_async():
 
     current_session = [args.session or os.urandom(4).hex()]
 
-    # One permission manager is shared by the main agent and every AI-Team worker.
-    terminal_permission_manager = TerminalPermissionManager(auto_approve=config.AUTO_APPROVE)
-
     # Wire all tools including Subagent Delegation & Web & Cron & Vision
     registry = create_default_registry(
         root_dir=config.ROOT_DIR,
@@ -241,7 +227,6 @@ async def main_async():
         llm_client=llm,
         toolset_manager=toolset_manager,
         profile=toolset_manager.default_profile,
-        terminal_permission_manager=terminal_permission_manager,
     )
     if mcp_manager.servers:
         await mcp_manager.start_all()
@@ -786,8 +771,6 @@ async def main_async():
                             root_dir=config.ROOT_DIR,
                             parent_registry=registry,
                             use_dashboard_state=use_web,
-                            session=session,
-                            terminal_permission_manager=terminal_permission_manager,
                         )
                         continue
 
@@ -1087,7 +1070,7 @@ async def main_async():
                     )
 
             # Smooth ReAct execution with live streaming & Ctrl+C / Esc interrupt
-            await _run_interruptible_agent(agent, text, ui_controller, console, session)
+            await _run_interruptible_agent(agent, text, ui_controller, console)
 
         except (KeyboardInterrupt, EOFError):
             ui_controller.stop_status()
@@ -1134,179 +1117,16 @@ async def _watch_interrupt_keys(target_task: asyncio.Task, stop_evt: asyncio.Eve
         await asyncio.sleep(0.06)
 
 
-async def _run_interruptible_agent(
-    agent: NolthiraAgent,
-    text: str,
-    ui_controller: AgentUIController,
-    console_out,
-    session: Optional[PromptSession] = None,
-):
-    """Run an agent with Hermes-style live redirect, Tab queue, and terminal approvals."""
-    from prompt_toolkit.patch_stdout import patch_stdout
-    from rich.panel import Panel
-    from rich.text import Text
-
+async def _run_interruptible_agent(agent: NolthiraAgent, text: str, ui_controller: AgentUIController, console_out):
+    """Run agent.run(text) with Ctrl+C and Esc interruption that stops the AI without exiting CLI."""
     loop = asyncio.get_running_loop()
-    queued_messages: asyncio.Queue = asyncio.Queue(maxsize=12)
-    redirect_messages: asyncio.Queue = asyncio.Queue(maxsize=4)
-    permission_manager = getattr(agent.registry, "terminal_permission_manager", None)
-    input_mode = {"queue": False}
-
-    def _queue_changed(count: int):
-        ui_controller.set_queued_messages(count)
-
-    def _permission_changed():
-        request = permission_manager.current_request if permission_manager is not None else None
-        if request is not None:
-            command = request.command or "(empty command)"
-            console_out.print(
-                Panel(
-                    Text(command, style="white"),
-                    title=f"[bold yellow]Terminal permission · {request.risk_level}[/bold yellow]",
-                    subtitle=f"[dim]Reason: {request.reason or 'No additional risk detail'} · request {request.id}[/dim]",
-                    border_style="yellow",
-                    padding=(0, 1),
-                )
-            )
-        if session is not None:
-            try:
-                session.app.invalidate()
-            except Exception:
-                pass
-
-    async def _run_agent_with_followups():
-        prompt = text
-        result = ""
-        while True:
-            result = await agent.run(
-                prompt,
-                input_queue=queued_messages,
-                on_input_queue_change=_queue_changed,
-                redirect_queue=redirect_messages,
-            )
-            # A direct redirect takes priority over queued follow-ups that arrived
-            # while the model was producing its final response.
-            try:
-                prompt = redirect_messages.get_nowait()
-                redirect_messages.task_done()
-                continue
-            except asyncio.QueueEmpty:
-                pass
-            try:
-                prompt = queued_messages.get_nowait()
-                queued_messages.task_done()
-                _queue_changed(queued_messages.qsize())
-                continue
-            except asyncio.QueueEmpty:
-                break
-        return result
-
-    agent_task = asyncio.create_task(_run_agent_with_followups())
-    reader_task: Optional[asyncio.Task] = None
+    agent_task = asyncio.create_task(agent.run(text))
+    stop_evt = asyncio.Event()
+    key_task = asyncio.create_task(_watch_interrupt_keys(agent_task, stop_evt))
 
     def _trigger_cancel():
         if not agent_task.done():
             agent_task.cancel()
-
-    async def _read_followup_prompts():
-        if session is None:
-            return
-
-        busy_bindings = KeyBindings()
-
-        @busy_bindings.add("tab")
-        def _toggle_queue_mode(event):
-            input_mode["queue"] = not input_mode["queue"]
-            event.app.invalidate()
-
-        def _busy_prompt():
-            request = permission_manager.current_request if permission_manager is not None else None
-            if request is not None:
-                return (
-                    f"  ⚠ terminal approval [{request.risk_level}] "
-                    "[a] allow once · [s] always allow this session · [d] deny · [x] deny this session ❯ "
-                )
-            mode_label = "QUEUE" if input_mode["queue"] else "REDIRECT"
-            action = "send after current turn" if input_mode["queue"] else "interrupt current operation"
-            return f"  ↳ {mode_label} · {action} ❯ "
-
-        ui_controller.bind_prompt_session(session)
-        while not agent_task.done():
-            try:
-                message = await session.prompt_async(
-                    _busy_prompt,
-                    bottom_toolbar=ui_controller.render_busy_toolbar,
-                    key_bindings=busy_bindings,
-                )
-            except (KeyboardInterrupt, EOFError):
-                _trigger_cancel()
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                console_out.print(f"\n  [yellow]Busy input closed: {exc}[/yellow]")
-                return
-
-            value = (message or "").strip()
-            if not value:
-                continue
-
-            request = permission_manager.current_request if permission_manager is not None else None
-            if request is not None:
-                choice = value.lower().strip()
-                permission_choices = {
-                    "a": "allow_once",
-                    "allow": "allow_once",
-                    "/allow": "allow_once",
-                    "/allow-once": "allow_once",
-                    "allow once": "allow_once",
-                    "s": "allow_session",
-                    "/allow-session": "allow_session",
-                    "allow session": "allow_session",
-                    "/always": "allow_session",
-                    "always": "allow_session",
-                    "d": "deny_once",
-                    "/deny": "deny_once",
-                    "deny": "deny_once",
-                    "deny once": "deny_once",
-                    "x": "deny_session",
-                    "/deny-session": "deny_session",
-                    "deny session": "deny_session",
-                }
-                selected = permission_choices.get(choice)
-                if selected and permission_manager.resolve(selected):
-                    continue
-                console_out.print(
-                    "  [yellow]Approval pending. Use: a = allow once, s = allow this session, "
-                    "d = deny, x = deny this session.[/yellow]"
-                )
-                continue
-
-            if value.lower() in {"/interrupt", "/cancel", "/stop"}:
-                _trigger_cancel()
-                return
-
-            if value.lower() in {"/allow", "/allow-once", "/allow-session", "/deny", "/deny-session"}:
-                console_out.print("  [yellow]No terminal permission request is waiting.[/yellow]")
-                continue
-
-            if input_mode["queue"]:
-                if queued_messages.full():
-                    console_out.print(
-                        "\n  [yellow]Follow-up queue is full (12 messages). Wait for a message to be processed.[/yellow]"
-                    )
-                    continue
-                await queued_messages.put(value)
-                _queue_changed(queued_messages.qsize())
-                input_mode["queue"] = False
-            else:
-                if redirect_messages.full():
-                    console_out.print(
-                        "\n  [yellow]Redirect buffer is full (4 messages). Wait for the current redirect to be handled.[/yellow]"
-                    )
-                    continue
-                await redirect_messages.put(value)
-                console_out.print("  [bold #38bdf8]↳ Redirect sent to the active turn.[/bold #38bdf8]")
 
     used_loop_sig = False
     prev_sigint = None
@@ -1318,40 +1138,22 @@ async def _run_interruptible_agent(
             prev_sigint = signal.getsignal(signal.SIGINT)
             signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(_trigger_cancel))
 
-        with patch_stdout():
-            original_console_file = getattr(ui_controller.console, "_file", None)
-            if original_console_file is not None:
-                ui_controller.console._file = sys.stdout
-            ui_controller.set_interactive_prompt(session is not None)
-            if permission_manager is not None:
-                permission_manager.set_ui_active(session is not None, _permission_changed)
-
-            ui_controller.start_thinking()
-            if session is not None:
-                reader_task = asyncio.create_task(_read_followup_prompts())
-
-            try:
-                await agent_task
-            except asyncio.CancelledError:
-                ui_controller.finish_stream()
-                console_out.print(
-                    "\n  [bold #f59e0b]⚡ Interrupted by user — AI stopped.[/bold #f59e0b] "
-                    "[dim](Session preserved)[/dim]\n"
-                )
-            finally:
-                if reader_task and not reader_task.done():
-                    reader_task.cancel()
-                    try:
-                        await reader_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
-                if permission_manager is not None:
-                    permission_manager.set_ui_active(False)
-                ui_controller.finish_stream()
-                ui_controller.set_interactive_prompt(False)
-                if original_console_file is not None:
-                    ui_controller.console._file = original_console_file
+        ui_controller.start_thinking()
+        try:
+            await agent_task
+        except asyncio.CancelledError:
+            ui_controller.finish_stream()
+            console_out.print("\n  [bold #f59e0b]⚡ Interrupted by user — AI stopped.[/bold #f59e0b] [dim](Session preserved)[/dim]\n")
+        finally:
+            ui_controller.finish_stream()
     finally:
+        stop_evt.set()
+        if not key_task.done():
+            key_task.cancel()
+            try:
+                await key_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if used_loop_sig:
             try:
                 loop.remove_signal_handler(signal.SIGINT)
