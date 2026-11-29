@@ -502,14 +502,8 @@ class NolthiraAgent:
         }
         return [compacted_msg] + recent
 
-    async def run(
-        self,
-        user_prompt: str,
-        input_queue: Optional[asyncio.Queue] = None,
-        on_input_queue_change: Optional[Callable[[int], None]] = None,
-        redirect_queue: Optional[asyncio.Queue] = None,
-    ) -> str:
-        """Run a ReAct turn with queued follow-ups and interruptible user redirects."""
+    async def run(self, user_prompt: str) -> str:
+        """Run the autonomous ReAct cycle for the given user prompt."""
         mode_spec = get_mode(self.mode)
         effective_max_steps = max(self.max_steps, mode_spec.max_steps_floor)
         if mode_spec.max_steps_cap is not None:
@@ -587,107 +581,6 @@ class NolthiraAgent:
                 )
 
         messages: List[Dict[str, Any]] = sanitize_messages([{"role": "system", "content": system_prompt}] + history)
-
-        async def _drain_input_queue() -> int:
-            """Append user steering messages only at valid assistant/tool message boundaries."""
-            if input_queue is None:
-                return 0
-
-            added = 0
-            while True:
-                try:
-                    queued = input_queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-
-                text = str(queued or "").strip()
-                if text:
-                    self.memory.save_message(
-                        session_id=self.session_id,
-                        role="user",
-                        content=text,
-                    )
-                    messages.append({"role": "user", "content": text})
-                    added += 1
-                try:
-                    input_queue.task_done()
-                except (AttributeError, ValueError):
-                    pass
-
-            if on_input_queue_change is not None:
-                try:
-                    on_input_queue_change(input_queue.qsize())
-                except Exception:
-                    pass
-            return added
-
-        def _extend_for_steering(step_budget: int, added: int) -> int:
-            # Give each new steering message a few bounded steps without making
-            # an interactive session capable of extending itself indefinitely.
-            return min(effective_max_steps + 12, step_budget + min(12, added * 3))
-
-        def _append_user_message(text: str) -> bool:
-            normalized = str(text or "").strip()
-            if not normalized:
-                return False
-            self.memory.save_message(
-                session_id=self.session_id,
-                role="user",
-                content=normalized,
-            )
-            messages.append({"role": "user", "content": normalized})
-            return True
-
-        async def _drain_redirect_queue() -> int:
-            if redirect_queue is None:
-                return 0
-            added = 0
-            while True:
-                try:
-                    redirected = redirect_queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                if _append_user_message(redirected):
-                    added += 1
-                try:
-                    redirect_queue.task_done()
-                except (AttributeError, ValueError):
-                    pass
-            return added
-
-        async def _await_or_redirect(operation):
-            """Race an active LLM/tool operation against an explicit redirect prompt."""
-            if redirect_queue is None:
-                return await operation, None
-
-            operation_task = asyncio.create_task(operation)
-            redirect_task = asyncio.create_task(redirect_queue.get())
-            try:
-                done, _ = await asyncio.wait(
-                    {operation_task, redirect_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if redirect_task in done:
-                    redirected = str(redirect_task.result() or "").strip()
-                    try:
-                        redirect_queue.task_done()
-                    except (AttributeError, ValueError):
-                        pass
-                    if not operation_task.done():
-                        operation_task.cancel()
-                    await asyncio.gather(operation_task, return_exceptions=True)
-                    return None, redirected or "Stop the current operation and follow my latest instruction."
-
-                redirect_task.cancel()
-                await asyncio.gather(redirect_task, return_exceptions=True)
-                return await operation_task, None
-            except BaseException:
-                for pending in (operation_task, redirect_task):
-                    if not pending.done():
-                        pending.cancel()
-                await asyncio.gather(operation_task, redirect_task, return_exceptions=True)
-                raise
-
         all_schemas = self.registry.to_openai_schemas()
         if mode_spec.blocked_tools:
             tools_schema = [
@@ -719,30 +612,13 @@ class NolthiraAgent:
 
         # 4. Autonomous ReAct loop
         try:
-            step = 0
-            step_budget = effective_max_steps
-            while step < step_budget:
-                step += 1
-                redirected_at_start = await _drain_redirect_queue()
-                queued_at_start = await _drain_input_queue()
-                steering_at_start = redirected_at_start + queued_at_start
-                if steering_at_start:
-                    final_response_text = ""
-                    step_budget = _extend_for_steering(step_budget, steering_at_start)
-
+            for step in range(effective_max_steps):
                 try:
-                    response_msg, redirect_prompt = await _await_or_redirect(
-                        self._call_llm(
-                            messages=messages,
-                            tools=tools_schema if tools_schema else None,
-                            on_token=self.on_token,
-                        )
+                    response_msg = await self._call_llm(
+                        messages=messages,
+                        tools=tools_schema if tools_schema else None,
+                        on_token=self.on_token,
                     )
-                    if redirect_prompt:
-                        _append_user_message(redirect_prompt)
-                        final_response_text = ""
-                        step_budget = _extend_for_steering(step_budget, 1)
-                        continue
                 except Exception as e:
                     err_text = f"Agent Error during LLM completion: {str(e)}"
                     if self.on_thought:
@@ -776,15 +652,6 @@ class NolthiraAgent:
 
                 clean_visible_content = _strip_calling_tools_marker(content)
 
-                # A prompt entered while the model was responding becomes the next
-                # user turn before any final-answer or website-completion decision.
-                if not tool_calls:
-                    queued_after_response = await _drain_input_queue()
-                    if queued_after_response:
-                        final_response_text = ""
-                        step_budget = _extend_for_steering(step_budget, queued_after_response)
-                        continue
-
                 # Content accompanying tool_calls is progress narration, not a completed
                 # assistant turn. Only a text-only assistant response can finish the task.
                 if clean_visible_content and not tool_calls:
@@ -797,7 +664,7 @@ class NolthiraAgent:
                     frontend_issues = _nextjs_frontend_delivery_issues(config.WORKSPACE_DIR)
                     if frontend_issues:
                         issue_text = "\n".join("- " + item for item in frontend_issues)
-                        if website_placeholder_nudges < 2 and step < step_budget:
+                        if website_placeholder_nudges < 2 and step + 1 < effective_max_steps:
                             website_placeholder_nudges += 1
                             final_response_text = ""
                             messages.append({
@@ -848,7 +715,7 @@ class NolthiraAgent:
                         continue
                     if not clean_visible_content:
                         empty_response_retries += 1
-                        if empty_response_retries <= 1 and step < step_budget:
+                        if empty_response_retries <= 1 and step + 1 < effective_max_steps:
                             messages.append({
                                 "role": "user",
                                 "content": (
@@ -863,10 +730,8 @@ class NolthiraAgent:
 
                 empty_response_retries = 0
 
-                # Process each tool call. A redirect cancels the active tool and safely closes
-                # every tool_call from this assistant message before the new user turn is added.
-                redirected_during_tools = None
-                for tool_index, tc in enumerate(tool_calls):
+                # Process each tool call
+                for tc in tool_calls:
                     tc_id = tc["id"]
                     function_info = tc.get("function", {})
                     tool_name = function_info.get("name")
@@ -969,17 +834,10 @@ class NolthiraAgent:
                         )
                         elapsed = 0.001
                     else:
-                        # Race long-running tools (especially terminal commands) against redirect input.
+                        # Execute tool via registry with timing measurement
                         start_t = time.perf_counter()
-                        tool_output, redirect_prompt = await _await_or_redirect(
-                            self.registry.execute_tool(tool_name, args)
-                        )
+                        result = await self.registry.execute_tool(tool_name, args)
                         elapsed = time.perf_counter() - start_t
-                        if redirect_prompt:
-                            redirected_during_tools = redirect_prompt
-                            result = "[Interrupted by user redirect; active tool execution was cancelled.]"
-                        else:
-                            result = tool_output
                         if tool_name in ("write_file", "append_file", "patch_file") and str(result).startswith("Successfully"):
                             files_written += 1
                             had_trunc_error = False
@@ -994,7 +852,7 @@ class NolthiraAgent:
                         recovery_generation += 1
 
                     is_terminal_tool = str(tool_name or "").lower() in {"run_command", "terminal", "shell", "bash", "cmd"}
-                    if sig and not arg_parse_err and is_terminal_tool and not loop_guard_reason and not redirected_during_tools:
+                    if sig and not arg_parse_err and is_terminal_tool and not loop_guard_reason:
                         command_outcome = _classify_command_result(
                             result,
                             args.get("timeout", 120) if isinstance(args, dict) else 120,
@@ -1041,38 +899,6 @@ class NolthiraAgent:
                     if tc_id in pending_tc_ids:
                         pending_tc_ids.remove(tc_id)
                     messages.append(tool_msg)
-
-                    if redirected_during_tools:
-                        for skipped_call in tool_calls[tool_index + 1:]:
-                            skipped_id = skipped_call.get("id")
-                            if not skipped_id:
-                                continue
-                            skipped_result = "[Skipped because the user redirected the active turn before this tool was executed.]"
-                            self.memory.save_message(
-                                session_id=self.session_id,
-                                role="tool",
-                                content=skipped_result,
-                                tool_call_id=skipped_id,
-                            )
-                            messages.append({
-                                "role": "tool",
-                                "tool_call_id": skipped_id,
-                                "content": skipped_result,
-                            })
-                            if skipped_id in pending_tc_ids:
-                                pending_tc_ids.remove(skipped_id)
-                        _append_user_message(redirected_during_tools)
-                        final_response_text = ""
-                        step_budget = _extend_for_steering(step_budget, 1)
-                        break
-
-                # Inject newly typed prompts only after every tool call from the current
-                # assistant message has a matching tool result. This keeps the message
-                # history valid for OpenAI-compatible tool-calling APIs.
-                queued_after_tools = await _drain_input_queue()
-                if queued_after_tools:
-                    final_response_text = ""
-                    step_budget = _extend_for_steering(step_budget, queued_after_tools)
 
             # Re-check frontend acceptance after the loop too, including step-budget exits.
             # A model-generated synthesis must never bypass the untouched-starter guard.
