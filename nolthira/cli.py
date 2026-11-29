@@ -5,6 +5,7 @@ import signal
 import asyncio
 import argparse
 from pathlib import Path
+from typing import Optional
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
