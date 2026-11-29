@@ -221,7 +221,7 @@ class TeamManager:
             plan_ids.append(t.id)
 
         for rid in roles:
-            if rid in ("coder", "devops", "writer", "analyst"):
+            if rid in ("coder", "devops", "writer"):
                 role = BUILTIN_ROLES_BY_ID.get(rid)
                 t = await board.create_task(
                     title=f"{role.name if role else rid}: implement deliverables",
@@ -234,7 +234,7 @@ class TeamManager:
 
         verify_deps = build_ids if build_ids else plan_ids
         for rid in roles:
-            if rid in ("reviewer", "tester", "security"):
+            if rid in ("reviewer", "tester", "security", "analyst"):
                 role = BUILTIN_ROLES_BY_ID.get(rid)
                 await board.create_task(
                     title=f"{role.name if role else rid}: inspect & verify deliverables",
