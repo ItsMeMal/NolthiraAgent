@@ -486,5 +486,58 @@ class AgentQueuedSteeringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue_sizes[-1], 0)
 
 
+class AgentRedirectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_redirect_interrupts_an_active_tool_and_restarts_current_turn(self):
+        tool_started = asyncio.Event()
+        tool_cancelled = asyncio.Event()
+
+        class BlockingRegistry(FakeRegistry):
+            async def execute_tool(self, name, arguments):
+                self.calls.append((name, arguments))
+                tool_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    tool_cancelled.set()
+
+        llm = ScriptedLLM([
+            tool_call(call_id="redirect-call", value="long-running command"),
+            {"role": "assistant", "content": "I stopped the old operation and followed the new instruction."},
+        ])
+        memory = FakeMemory()
+        registry = BlockingRegistry()
+        agent = NolthiraAgent(
+            llm_client=llm,
+            memory=memory,
+            skill_manager=FakeSkills(),
+            registry=registry,
+            soul_path=Path(tempfile.gettempdir()) / "nolthira-redirect-test.md",
+            max_steps=6,
+            mode="auto",
+        )
+        redirect_queue = asyncio.Queue(maxsize=4)
+        run_task = asyncio.create_task(agent.run(
+            "Start the long operation.",
+            redirect_queue=redirect_queue,
+        ))
+
+        await asyncio.wait_for(tool_started.wait(), timeout=2)
+        await redirect_queue.put("Stop that and inspect the existing files instead.")
+        result = await asyncio.wait_for(run_task, timeout=3)
+
+        self.assertTrue(tool_cancelled.is_set())
+        self.assertIn("followed the new instruction", result)
+        next_messages = llm.calls[1]["messages"]
+        roles = [message.get("role") for message in next_messages]
+        tool_index = roles.index("tool")
+        redirect_index = next(
+            index for index, message in enumerate(next_messages)
+            if message.get("role") == "user"
+            and message.get("content") == "Stop that and inspect the existing files instead."
+        )
+        self.assertLess(tool_index, redirect_index)
+        self.assertIn("redirect", next_messages[tool_index]["content"].lower())
+
+
 if __name__ == "__main__":
     unittest.main()
