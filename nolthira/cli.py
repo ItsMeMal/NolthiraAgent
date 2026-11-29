@@ -1184,17 +1184,18 @@ async def _run_interruptible_agent(
                 on_input_queue_change=_queue_changed,
                 redirect_queue=redirect_messages,
             )
-            # Preserve late queue entries that arrive during final synthesis.
+            # A direct redirect takes priority over queued follow-ups that arrived
+            # while the model was producing its final response.
             try:
-                prompt = queued_messages.get_nowait()
-                queued_messages.task_done()
-                _queue_changed(queued_messages.qsize())
+                prompt = redirect_messages.get_nowait()
+                redirect_messages.task_done()
                 continue
             except asyncio.QueueEmpty:
                 pass
             try:
-                prompt = redirect_messages.get_nowait()
-                redirect_messages.task_done()
+                prompt = queued_messages.get_nowait()
+                queued_messages.task_done()
+                _queue_changed(queued_messages.qsize())
                 continue
             except asyncio.QueueEmpty:
                 break
