@@ -1,4 +1,3 @@
-import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,10 +23,9 @@ class LocalDashboardSecurityTests(unittest.IsolatedAsyncioTestCase):
         server.state.root_dir = self.previous_root
         self.temp.cleanup()
 
-    def test_sibling_directory_with_matching_prefix_is_denied(self):
+    async def test_sibling_directory_with_matching_prefix_is_denied(self):
         with self.assertRaises(HTTPException) as raised:
-            awaitable = server.api_read_file(path="../workspace-private/secret.txt")
-            await awaitable
+            await server.api_read_file(path="../workspace-private/secret.txt")
         self.assertEqual(raised.exception.status_code, 403)
 
     async def test_symlink_escape_is_denied(self):
