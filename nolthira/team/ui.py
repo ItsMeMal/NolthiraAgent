@@ -326,7 +326,7 @@ async def run_team_with_ui(
             ):
                 try:
                     answer = (await session.prompt_async(
-                        "  ⚠ [a]llow once · [s] allow this session · [d]eny · [x] deny this session ❯ "
+                        "  ⚠ [a] allow once · [s] always allow this session · [d] deny · [x] deny this session ❯ "
                     )).strip().lower()
                 except (KeyboardInterrupt, EOFError):
                     permission_manager.resolve("deny_once")
@@ -340,6 +340,7 @@ async def run_team_with_ui(
                     "always": "allow_session",
                     "allow session": "allow_session",
                     "/allow-session": "allow_session",
+                    "/always": "allow_session",
                     "d": "deny_once",
                     "deny": "deny_once",
                     "/deny": "deny_once",
