@@ -44,6 +44,7 @@ class ToolRegistry:
         self._toolsets: Dict[str, str] = {}
         self._enabled_toolsets: Optional[Set[str]] = None
         self._disabled_tools: Set[str] = set()
+        self.terminal_permission_manager = None
 
     def register(self, tool: Tool, toolset: str = "custom"):
         self._tools[tool.name] = tool
@@ -68,6 +69,7 @@ class ToolRegistry:
             enabled_toolsets=self._enabled_toolsets,
             disabled_tools=self._disabled_tools,
         )
+        cloned.terminal_permission_manager = self.terminal_permission_manager
         return cloned
 
     def _is_enabled(self, name: str) -> bool:
