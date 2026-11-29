@@ -313,6 +313,7 @@ class TeamAgent:
             parent_registry=self.parent_registry,
             read_only_fs=self.role.read_only_fs,
             allow_task_creation=self.allow_task_creation,
+            active_task_id=task_id,
         )
 
         session_id = f"team-{board.id}-{role_id}-{uuid.uuid4().hex[:4]}"
@@ -342,7 +343,7 @@ class TeamAgent:
             "- **USE YOUR SKILLS FIRST**: Before writing any code or doing complex work, call `list_skills` to see available skills, "
             "then `read_skill` on the most relevant skill(s) to get patterns, templates, and best practices. "
             "Skills contain expert knowledge — use them, don't ignore them.\n"
-            "- Act directly in the workspace using your real tools (`list_dir`, `read_file`, `write_file`, `patch_file`, `run_command`, `web_search`, etc.).\n"
+            "Use only the tools available to your assigned role. Read-only roles must not modify workspace files or execute terminal commands; report findings or request a fix task instead.\n"
             "- Work decisively in minimal tool steps: do NOT repeatedly scan unrelated folders.\n"
             "- NEVER ask the user clarifying questions — inspect if needed, make sensible engineering choices, execute with tools, produce concrete deliverables.\n"
             "- Check `team_read_board` / `team_read_messages` if you need context from teammates.\n"
