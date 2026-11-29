@@ -123,9 +123,10 @@ class MemoryDbPathResolutionTests(unittest.TestCase):
             root = Path(tmp)
             home = root / ".nolthira"
             home.mkdir()
-            env_file = home / ".env"
-            env_file.write_text("NOLTHIRA_MEMORY_DB=nolthira_memory.db\n", encoding="utf-8")
-            resolved = resolve_memory_db_path("nolthira_memory.db", env_file, home, root / "engine")
+            ws_env = root / "workspace" / ".env"
+            ws_env.parent.mkdir()
+            ws_env.write_text("NOLTHIRA_MEMORY_DB=nolthira_memory.db\n", encoding="utf-8")
+            resolved = resolve_memory_db_path("nolthira_memory.db", ws_env, home, root / "engine")
             self.assertEqual(resolved, home / "nolthira_memory.db")
 
     def test_tilde_memory_db_expands_cleanly(self):

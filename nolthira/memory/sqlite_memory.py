@@ -152,6 +152,15 @@ class SQLiteMemory:
                 self.has_fts = True
             except sqlite3.OperationalError:
                 self.has_fts = False
+            # Track imported legacy SQLite DBs for idempotent centralization
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS imported_legacy_dbs (
+                    source_path TEXT PRIMARY KEY,
+                    file_size INTEGER,
+                    mtime_ns INTEGER,
+                    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             conn.commit()
 
     def store_memory(self, key: str, content: str, category: str = "general") -> bool:
@@ -407,3 +416,161 @@ class SQLiteMemory:
                 if _is_placeholder_title(r.get("session_title"), sid) and r.get("first_user_msg"):
                     r["session_title"] = _derive_session_title(r["first_user_msg"])
             return rows
+
+    def merge_from_legacy_db(self, source_path: Path) -> Dict[str, int]:
+        """Idempotently import sessions, messages, and memories from an older/per-CWD SQLite DB."""
+        stats = {"sessions": 0, "messages": 0, "memories": 0}
+        if str(self.db_path) == ":memory:":
+            return stats
+        try:
+            src = Path(source_path).expanduser().resolve()
+            dst = Path(self.db_path).expanduser().resolve()
+        except OSError:
+            return stats
+        if src == dst or not src.is_file():
+            return stats
+        try:
+            st = src.stat()
+        except OSError:
+            return stats
+        if st.st_size == 0:
+            return stats
+
+        with self._get_connection() as dst_conn:
+            dst_cur = dst_conn.cursor()
+            dst_cur.execute(
+                "SELECT file_size, mtime_ns FROM imported_legacy_dbs WHERE source_path = ?",
+                (str(src),),
+            )
+            seen = dst_cur.fetchone()
+            if seen and int(seen["file_size"] or 0) == st.st_size and int(seen["mtime_ns"] or 0) == st.st_mtime_ns:
+                return stats
+
+            src_conn = None
+            try:
+                try:
+                    src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+                except sqlite3.OperationalError:
+                    src_conn = sqlite3.connect(str(src))
+                src_conn.row_factory = sqlite3.Row
+                src_cur = src_conn.cursor()
+
+                src_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'")
+                if not src_cur.fetchone():
+                    return stats
+
+                sess_cols = {row[1] for row in src_cur.execute("PRAGMA table_info(sessions)").fetchall()}
+                sel_summary = "summary" if "summary" in sess_cols else "NULL as summary"
+                sel_sum_cnt = "summary_msg_count" if "summary_msg_count" in sess_cols else "0 as summary_msg_count"
+                sel_created = "created_at" if "created_at" in sess_cols else "CURRENT_TIMESTAMP as created_at"
+                sel_updated = "updated_at" if "updated_at" in sess_cols else "CURRENT_TIMESTAMP as updated_at"
+
+                src_sessions = src_cur.execute(
+                    f"SELECT id, title, {sel_summary}, {sel_sum_cnt}, {sel_created}, {sel_updated} FROM sessions"
+                ).fetchall()
+
+                src_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='messages'")
+                has_src_msgs = src_cur.fetchone() is not None
+
+                for srow in src_sessions:
+                    sid = srow["id"]
+                    if not sid:
+                        continue
+                    src_msgs = (
+                        src_cur.execute(
+                            "SELECT role, content, tool_calls, tool_call_id, created_at FROM messages WHERE session_id = ? ORDER BY id ASC",
+                            (sid,),
+                        ).fetchall()
+                        if has_src_msgs
+                        else []
+                    )
+                    dst_cur.execute("SELECT id FROM sessions WHERE id = ?", (sid,))
+                    existing_sess = dst_cur.fetchone()
+                    existing_msg_cnt = (
+                        dst_cur.execute("SELECT COUNT(*) FROM messages WHERE session_id = ?", (sid,)).fetchone()[0]
+                        if existing_sess
+                        else 0
+                    )
+
+                    if existing_sess and (existing_msg_cnt > 0 or not src_msgs):
+                        continue
+
+                    if existing_sess:
+                        dst_cur.execute(
+                            "UPDATE sessions SET title = ?, summary = ?, summary_msg_count = ?, created_at = COALESCE(created_at, ?), updated_at = ? WHERE id = ?",
+                            (srow["title"], srow["summary"], srow["summary_msg_count"] or 0, srow["created_at"], srow["updated_at"], sid),
+                        )
+                    else:
+                        dst_cur.execute(
+                            "INSERT INTO sessions (id, title, summary, summary_msg_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                            (sid, srow["title"], srow["summary"], srow["summary_msg_count"] or 0, srow["created_at"], srow["updated_at"]),
+                        )
+                    stats["sessions"] += 1
+
+                    for mrow in src_msgs:
+                        dst_cur.execute(
+                            "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                            (sid, mrow["role"], mrow["content"], mrow["tool_calls"], mrow["tool_call_id"], mrow["created_at"]),
+                        )
+                        stats["messages"] += 1
+
+                src_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='memories'")
+                if src_cur.fetchone():
+                    mem_cols = {row[1] for row in src_cur.execute("PRAGMA table_info(memories)").fetchall()}
+                    has_status = "status" in mem_cols
+                    src_mems = src_cur.execute(
+                        f"SELECT category, key, content, updated_at{', status' if has_status else ''} FROM memories"
+                    ).fetchall()
+                    for mem_row in src_mems:
+                        if has_status and mem_row["status"] == "deleted":
+                            continue
+                        cat = mem_row["category"] or "general"
+                        k = mem_row["key"]
+                        if not k:
+                            continue
+                        dst_cur.execute("SELECT id FROM memories WHERE category = ? AND key = ?", (cat, k))
+                        if not dst_cur.fetchone():
+                            dst_cur.execute(
+                                "INSERT INTO memories (category, key, content, updated_at) VALUES (?, ?, ?, ?)",
+                                (cat, k, mem_row["content"], mem_row["updated_at"]),
+                            )
+                            stats["memories"] += 1
+
+                dst_cur.execute(
+                    """
+                    INSERT INTO imported_legacy_dbs (source_path, file_size, mtime_ns, imported_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(source_path) DO UPDATE SET
+                        file_size = excluded.file_size,
+                        mtime_ns = excluded.mtime_ns,
+                        imported_at = CURRENT_TIMESTAMP
+                    """,
+                    (str(src), st.st_size, st.st_mtime_ns),
+                )
+                dst_conn.commit()
+            except sqlite3.Error:
+                return stats
+            finally:
+                if src_conn is not None:
+                    try:
+                        src_conn.close()
+                    except Exception:
+                        pass
+        return stats
+
+    def auto_merge_legacy_dbs(self, candidate_paths: List[Path]) -> List[Dict[str, Any]]:
+        """Scan candidate legacy/per-CWD SQLite paths and safely merge unseen sessions/memories."""
+        results: List[Dict[str, Any]] = []
+        seen_resolved = set()
+        for raw_p in candidate_paths:
+            try:
+                rp = Path(raw_p).expanduser().resolve()
+            except OSError:
+                continue
+            if rp in seen_resolved:
+                continue
+            seen_resolved.add(rp)
+            counts = self.merge_from_legacy_db(rp)
+            if counts["sessions"] or counts["messages"] or counts["memories"]:
+                results.append({"path": str(rp), **counts})
+        return results

@@ -164,6 +164,9 @@ def resolve_memory_db_path(
         target = default_base / "nolthira_memory.db"
     elif raw == ":memory:":
         return Path(raw)
+    elif raw in ("nolthira_memory.db", "nexus_memory.db"):
+        # Bare legacy/example filename -> always centralize in ~/.nolthira/nolthira_memory.db
+        target = default_base / "nolthira_memory.db"
     else:
         cand = Path(raw).expanduser()
         if cand.is_absolute():

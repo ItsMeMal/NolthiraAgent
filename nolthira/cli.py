@@ -280,6 +280,20 @@ async def main_async():
 
     # Initialize subsystems
     memory = SQLiteMemory(config.MEMORY_DB_PATH)
+    legacy_candidates = [
+        config.WORKSPACE_DIR / "nolthira_memory.db",
+        config.WORKSPACE_DIR / "nexus_memory.db",
+        Path.home() / "nolthira_memory.db",
+        Path.home() / "nexus_memory.db",
+        config.NOLTHIRA_HOME / "nexus_memory.db",
+        config.CODEBASE_DIR / "nolthira_memory.db",
+        config.CODEBASE_DIR / "nexus_memory.db",
+    ]
+    merged_dbs = memory.auto_merge_legacy_dbs(legacy_candidates)
+    for m_info in merged_dbs:
+        console.print(
+            f"  [dim cyan]↪ Migrated {m_info['sessions']} session(s) ({m_info['messages']} msgs) from[/dim cyan] [dim]{m_info['path']}[/dim]"
+        )
     skill_manager = SkillManager(config.SKILLS_DIR)
     toolset_manager = ToolsetManager(config.NOLTHIRA_HOME / "toolsets.json")
     cron_scheduler = CronScheduler(config.MEMORY_DB_PATH)

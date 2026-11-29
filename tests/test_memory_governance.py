@@ -150,6 +150,37 @@ class MemoryGovernanceTests(unittest.TestCase):
             self.assertEqual(rows[0]["status"], "active")
             self.assertIsNotNone(rows[0]["created_at"])
 
+    def test_auto_merge_legacy_dbs_preserves_sessions_messages_and_avoids_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_a = root / "nexus_memory.db"
+            legacy_b = root / "project_nolthira.db"
+            central_path = root / ".nolthira" / "nolthira_memory.db"
+
+            mem_a = SQLiteMemory(legacy_a)
+            mem_a.create_session("s_alpha", title="Alpha Build")
+            mem_a.save_message("s_alpha", "user", "Build auth route")
+            mem_a.save_message("s_alpha", "assistant", "Done building auth.")
+            mem_a.store_memory("stack", "FastAPI + Postgres", category="arch")
+
+            mem_b = SQLiteMemory(legacy_b)
+            mem_b.create_session("s_beta", title="Beta UI")
+            mem_b.save_message("s_beta", "user", "Fix button layout")
+            mem_b.create_session("s_alpha", title="Duplicate Should Not Overwrite")
+            mem_b.save_message("s_alpha", "user", "Newer dup message ignored")
+
+            central = SQLiteMemory(central_path)
+            merged_1 = central.auto_merge_legacy_dbs([legacy_a, legacy_b])
+            self.assertEqual(len(merged_1), 2)
+            self.assertEqual(len(central.get_session_history("s_alpha")), 2)
+            self.assertEqual(len(central.get_session_history("s_beta")), 1)
+            self.assertTrue(any(m["key"] == "stack" for m in central.get_all_memories()))
+
+            # Re-running is idempotent (0 new inserts)
+            merged_2 = central.auto_merge_legacy_dbs([legacy_a, legacy_b])
+            self.assertEqual(merged_2, [])
+            self.assertEqual(len(central.get_session_history("s_alpha")), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
