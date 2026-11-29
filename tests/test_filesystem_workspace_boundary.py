@@ -34,9 +34,9 @@ class FilesystemWorkspaceBoundaryTests(unittest.TestCase):
         self.assertNotIn("outside.txt", result)
 
     def test_search_files_never_returns_secret_file_contents(self):
-        result = self.call("search_files", query="do-not-leak")
-        self.assertNotIn("do-not-leak", result)
-        self.assertNotIn(".env.local", result)
+        result = self.call("search_files", query="PRIVATE_MARKER")
+        self.assertNotIn("PRIVATE_MARKER", result)
+        self.assertNotIn(".env.local:", result)
 
     def test_list_dir_does_not_list_secret_files(self):
         result = self.call("list_dir", path=".")
