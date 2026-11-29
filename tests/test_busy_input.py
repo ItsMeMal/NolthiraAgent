@@ -227,11 +227,31 @@ class BusyInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx["pct"], 15)
         self.assertEqual(ctx["label"], "ctx 15%")
 
-        with contextlib.redirect_stdout(buf):
-            ctrl.on_token("Hello ")
-            ctrl.on_token("world")
-            ctrl.finish_stream()
-        self.assertIn("Hello world", buf.getvalue())
+        written_lines = []
+        class _LineCapture(io.StringIO):
+            def write(self, s):
+                if s:
+                    written_lines.append(s)
+                return super().write(s)
+
+        cap_buf = _LineCapture()
+        cap_ctrl = AgentUIController(
+            model_name="openrouter/deepai-cyber",
+            console_instance=Console(file=cap_buf, width=96, legacy_windows=False),
+            mode_id="auto",
+            composer_mode=True,
+        )
+        with contextlib.redirect_stdout(cap_buf):
+            cap_ctrl.on_token("Hello ")
+            cap_ctrl.on_token("from ")
+            cap_ctrl.on_token("Nolthira.\nSecond ")
+            cap_ctrl.on_token("line.")
+            cap_ctrl.finish_stream()
+        cap_text = cap_buf.getvalue()
+        self.assertIn("Hello from Nolthira.", cap_text)
+        self.assertIn("Second line.", cap_text)
+        for chunk in written_lines:
+            self.assertTrue(chunk.endswith("\n"), f"Composer mode wrote partial non-newline chunk: {chunk!r}")
 
         # Verify prompt fragments, placeholder, and toolbar HUD helper output
         ph = build_busy_placeholder(True, queue_count=2)

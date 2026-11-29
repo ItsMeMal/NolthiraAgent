@@ -218,9 +218,12 @@ class AgentUIController:
             )
             self.header_printed = True
 
-    def _flush_stream_buf(self):
+    def _flush_stream_buf(self, ensure_newline: bool = True):
         if self._stream_buf:
-            sys.stdout.write(self._stream_buf)
+            out = self._stream_buf
+            if ensure_newline and not out.endswith("\n"):
+                out += "\n"
+            sys.stdout.write(out)
             sys.stdout.flush()
             self._stream_buf = ""
             self._last_flush_ts = time.perf_counter()
@@ -230,14 +233,20 @@ class AgentUIController:
             if not chunk.strip():
                 return
             self.stop_status()
+            self._current_message = "Streaming response..."
             self.stream_started = True
             self.has_content = True
             self._print_assistant_header()
         if self.composer_mode:
+            # Never flush partial non-newline lines through prompt_toolkit patch_stdout:
+            # prompt_toolkit redraws erase partial lines lacking a trailing newline.
             self._stream_buf += chunk
-            now = time.perf_counter()
-            if "\n" in self._stream_buf or len(self._stream_buf) >= 48 or (now - self._last_flush_ts) >= 0.09:
-                self._flush_stream_buf()
+            if "\n" in self._stream_buf:
+                completed, remainder = self._stream_buf.rsplit("\n", 1)
+                self._stream_buf = remainder
+                sys.stdout.write(completed + "\n")
+                sys.stdout.flush()
+                self._last_flush_ts = time.perf_counter()
         else:
             sys.stdout.write(chunk)
             sys.stdout.flush()
@@ -330,7 +339,7 @@ class AgentUIController:
         self._flush_prefix_if_real()
         self._flush_stream_buf()
         if self.stream_started:
-            sys.stdout.write("\n\n")
+            sys.stdout.write("\n" if self.composer_mode else "\n\n")
             sys.stdout.flush()
             self.stream_started = False
         elif not self.has_content:
