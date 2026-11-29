@@ -280,6 +280,7 @@ class TeamBoard:
         result: Optional[str] = None,
         files: Optional[List[str]] = None,
         actor: Optional[str] = None,
+        actor_task_id: Optional[str] = None,
     ) -> Optional[TeamTask]:
         allowed_statuses = {"pending", "in_progress", "completed", "failed", "blocked"}
         norm_id = normalize_task_id(task_id)
@@ -293,6 +294,12 @@ class TeamBoard:
                     continue
                 requester = str(actor or "").strip().lower()
                 if requester and requester not in {"lead", "user", task.assigned_to}:
+                    return None
+                if (
+                    requester not in {"", "lead", "user"}
+                    and actor_task_id
+                    and normalize_task_id(actor_task_id) != task.id
+                ):
                     return None
                 if requested_status is not None:
                     task.status = requested_status
