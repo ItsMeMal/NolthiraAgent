@@ -18,6 +18,7 @@ import socket
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -33,6 +34,27 @@ from .manager import PRESET_TEAMS, TeamManager, TeamRun, auto_mode
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = int(os.getenv("NOLTHIRA_DASHBOARD_PORT", "7891"))
+_LOCAL_ORIGIN_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _is_local_browser_origin(origin: Optional[str]) -> bool:
+    """Allow browser origins only when their host is an explicit loopback address."""
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        return parsed.scheme in {"http", "https"} and (parsed.hostname or "").lower() in _LOCAL_ORIGIN_HOSTS
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_within_workspace(root: Path, target: Path) -> bool:
+    """Use path-component containment rather than unsafe string-prefix matching."""
+    try:
+        target.relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 class DashboardState:
@@ -200,7 +222,12 @@ class DashboardState:
 
 state = DashboardState()
 app = FastAPI(title="Nolthira AI Team Dashboard")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$",
+    allow_methods=["GET"],
+    allow_headers=[],
+)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -225,7 +252,7 @@ async def api_state():
 async def api_read_file(path: str = Query(..., description="Relative workspace file path")):
     root = state.root_dir.resolve()
     target = (root / path).resolve()
-    if not SecurityGuard.is_path_safe(target, root) or not str(target).startswith(str(root)):
+    if not _is_within_workspace(root, target) or not SecurityGuard.is_path_safe(target, root):
         raise HTTPException(status_code=403, detail="Access denied outside workspace")
     if SecurityGuard.is_secret_path(target):
         raise HTTPException(status_code=403, detail="Secret/credential files cannot be previewed")
@@ -246,6 +273,10 @@ async def api_read_file(path: str = Query(..., description="Relative workspace f
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    origin = ws.headers.get("origin")
+    if not _is_local_browser_origin(origin):
+        await ws.close(code=1008, reason="Only local Nolthira dashboard origins are allowed.")
+        return
     await ws.accept()
     state.connections.add(ws)
     await ws.send_text(json.dumps({
