@@ -97,5 +97,22 @@ class TerminalPermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await permissions.authorize("npm test", RiskLevel.SAFE, "safe"))
 
 
+    async def test_interactive_request_waits_for_allow_once_decision(self):
+        permissions = TerminalPermissionManager(interactive=True)
+        command = asyncio.create_task(
+            permissions.authorize("npm test", RiskLevel.SAFE, "workspace command")
+        )
+        request = await asyncio.wait_for(permissions.wait_for_request(), timeout=1)
+        self.assertEqual(request.command, "npm test")
+        self.assertTrue(permissions.resolve("allow_once"))
+        self.assertTrue(await asyncio.wait_for(command, timeout=1))
+        self.assertIsNone(permissions.session_policy)
+
+    async def test_dangerous_command_cannot_be_overridden_by_session_allow(self):
+        permissions = TerminalPermissionManager()
+        permissions.set_session_policy("allow")
+        self.assertFalse(await permissions.authorize("format C:", RiskLevel.DANGEROUS, "destructive"))
+
+
 if __name__ == "__main__":
     unittest.main()
