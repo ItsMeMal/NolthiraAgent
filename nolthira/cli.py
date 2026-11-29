@@ -22,6 +22,7 @@ from .mcp import MCPManager
 from .plugins import PluginManager
 from .gateways import GatewayManager
 from .security import SecurityGuard
+from .security.terminal_permissions import TerminalPermissionManager
 from .updater import check_for_update, perform_update
 from .tools import create_default_registry
 from .core import LLMClient, NolthiraAgent, get_mode, cycle_mode
@@ -226,6 +227,9 @@ async def main_async():
 
     current_session = [args.session or os.urandom(4).hex()]
 
+    # One permission manager is shared by the main agent and every AI-Team worker.
+    terminal_permission_manager = TerminalPermissionManager(auto_approve=config.AUTO_APPROVE)
+
     # Wire all tools including Subagent Delegation & Web & Cron & Vision
     registry = create_default_registry(
         root_dir=config.ROOT_DIR,
@@ -237,6 +241,7 @@ async def main_async():
         llm_client=llm,
         toolset_manager=toolset_manager,
         profile=toolset_manager.default_profile,
+        terminal_permission_manager=terminal_permission_manager,
     )
     if mcp_manager.servers:
         await mcp_manager.start_all()
@@ -781,6 +786,8 @@ async def main_async():
                             root_dir=config.ROOT_DIR,
                             parent_registry=registry,
                             use_dashboard_state=use_web,
+                            session=session,
+                            terminal_permission_manager=terminal_permission_manager,
                         )
                         continue
 
@@ -1134,16 +1141,40 @@ async def _run_interruptible_agent(
     console_out,
     session: Optional[PromptSession] = None,
 ):
-    """Run an agent while accepting follow-up prompts into the current session."""
+    """Run an agent with Hermes-style live redirect, Tab queue, and terminal approvals."""
     from prompt_toolkit.patch_stdout import patch_stdout
+    from rich.panel import Panel
+    from rich.text import Text
 
     loop = asyncio.get_running_loop()
     queued_messages: asyncio.Queue = asyncio.Queue(maxsize=12)
+    redirect_messages: asyncio.Queue = asyncio.Queue(maxsize=4)
+    permission_manager = getattr(agent.registry, "terminal_permission_manager", None)
+    input_mode = {"queue": False}
 
     def _queue_changed(count: int):
         ui_controller.set_queued_messages(count)
 
-    async def _run_agent_with_queued_followups():
+    def _permission_changed():
+        request = permission_manager.current_request if permission_manager is not None else None
+        if request is not None:
+            command = request.command or "(empty command)"
+            console_out.print(
+                Panel(
+                    Text(command, style="white"),
+                    title=f"[bold yellow]Terminal permission · {request.risk_level}[/bold yellow]",
+                    subtitle=f"[dim]Reason: {request.reason or 'No additional risk detail'} · request {request.id}[/dim]",
+                    border_style="yellow",
+                    padding=(0, 1),
+                )
+            )
+        if session is not None:
+            try:
+                session.app.invalidate()
+            except Exception:
+                pass
+
+    async def _run_agent_with_followups():
         prompt = text
         result = ""
         while True:
@@ -1151,19 +1182,25 @@ async def _run_interruptible_agent(
                 prompt,
                 input_queue=queued_messages,
                 on_input_queue_change=_queue_changed,
+                redirect_queue=redirect_messages,
             )
-            # A message typed during final synthesis can arrive after the ReAct
-            # loop's last safe injection point. Start it as the next turn rather
-            # than dropping it when the busy prompt closes.
+            # Preserve late queue entries that arrive during final synthesis.
             try:
                 prompt = queued_messages.get_nowait()
                 queued_messages.task_done()
+                _queue_changed(queued_messages.qsize())
+                continue
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                prompt = redirect_messages.get_nowait()
+                redirect_messages.task_done()
+                continue
             except asyncio.QueueEmpty:
                 break
-            _queue_changed(queued_messages.qsize())
         return result
 
-    agent_task = asyncio.create_task(_run_agent_with_queued_followups())
+    agent_task = asyncio.create_task(_run_agent_with_followups())
     reader_task: Optional[asyncio.Task] = None
 
     def _trigger_cancel():
@@ -1173,12 +1210,32 @@ async def _run_interruptible_agent(
     async def _read_followup_prompts():
         if session is None:
             return
+
+        busy_bindings = KeyBindings()
+
+        @busy_bindings.add("tab")
+        def _toggle_queue_mode(event):
+            input_mode["queue"] = not input_mode["queue"]
+            event.app.invalidate()
+
+        def _busy_prompt():
+            request = permission_manager.current_request if permission_manager is not None else None
+            if request is not None:
+                return (
+                    f"  ⚠ terminal approval [{request.risk_level}] "
+                    "[a]llow once · [s]ession · [d]eny · [x]deny session ❯ "
+                )
+            mode_label = "QUEUE" if input_mode["queue"] else "REDIRECT"
+            action = "send after current turn" if input_mode["queue"] else "interrupt current operation"
+            return f"  ↳ {mode_label} · {action} ❯ "
+
         ui_controller.bind_prompt_session(session)
         while not agent_task.done():
             try:
                 message = await session.prompt_async(
-                    "  ↳ follow-up (queued) ❯ ",
+                    _busy_prompt,
                     bottom_toolbar=ui_controller.render_busy_toolbar,
+                    key_bindings=busy_bindings,
                 )
             except (KeyboardInterrupt, EOFError):
                 _trigger_cancel()
@@ -1189,20 +1246,65 @@ async def _run_interruptible_agent(
                 console_out.print(f"\n  [yellow]Busy input closed: {exc}[/yellow]")
                 return
 
-            message = (message or "").strip()
-            if not message:
+            value = (message or "").strip()
+            if not value:
                 continue
-            if message.lower() in {"/interrupt", "/cancel", "/stop"}:
-                _trigger_cancel()
-                return
-            if queued_messages.full():
+
+            request = permission_manager.current_request if permission_manager is not None else None
+            if request is not None:
+                choice = value.lower().strip()
+                permission_choices = {
+                    "a": "allow_once",
+                    "allow": "allow_once",
+                    "/allow": "allow_once",
+                    "/allow-once": "allow_once",
+                    "allow once": "allow_once",
+                    "s": "allow_session",
+                    "/allow-session": "allow_session",
+                    "allow session": "allow_session",
+                    "always": "allow_session",
+                    "d": "deny_once",
+                    "/deny": "deny_once",
+                    "deny": "deny_once",
+                    "deny once": "deny_once",
+                    "x": "deny_session",
+                    "/deny-session": "deny_session",
+                    "deny session": "deny_session",
+                }
+                selected = permission_choices.get(choice)
+                if selected and permission_manager.resolve(selected):
+                    continue
                 console_out.print(
-                    "\n  [yellow]Follow-up queue is full (12 messages). Wait for a message to be processed.[/yellow]"
+                    "  [yellow]Approval pending. Use: a = allow once, s = allow this session, "
+                    "d = deny, x = deny this session.[/yellow]"
                 )
                 continue
 
-            await queued_messages.put(message)
-            _queue_changed(queued_messages.qsize())
+            if value.lower() in {"/interrupt", "/cancel", "/stop"}:
+                _trigger_cancel()
+                return
+
+            if value.lower() in {"/allow", "/allow-once", "/allow-session", "/deny", "/deny-session"}:
+                console_out.print("  [yellow]No terminal permission request is waiting.[/yellow]")
+                continue
+
+            if input_mode["queue"]:
+                if queued_messages.full():
+                    console_out.print(
+                        "\n  [yellow]Follow-up queue is full (12 messages). Wait for a message to be processed.[/yellow]"
+                    )
+                    continue
+                await queued_messages.put(value)
+                _queue_changed(queued_messages.qsize())
+                input_mode["queue"] = False
+            else:
+                if redirect_messages.full():
+                    console_out.print(
+                        "\n  [yellow]Redirect buffer is full (4 messages). Wait for the current redirect to be handled.[/yellow]"
+                    )
+                    continue
+                await redirect_messages.put(value)
+                console_out.print("  [bold #38bdf8]↳ Redirect sent to the active turn.[/bold #38bdf8]")
 
     used_loop_sig = False
     prev_sigint = None
@@ -1214,16 +1316,15 @@ async def _run_interruptible_agent(
             prev_sigint = signal.getsignal(signal.SIGINT)
             signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(_trigger_cancel))
 
-        # Prompt Toolkit owns terminal input while the agent runs. Rich output is
-        # routed through its stdout proxy so tool panels and streamed tokens do
-        # not overwrite the active follow-up prompt.
         with patch_stdout():
             original_console_file = getattr(ui_controller.console, "_file", None)
             if original_console_file is not None:
                 ui_controller.console._file = sys.stdout
             ui_controller.set_interactive_prompt(session is not None)
-            ui_controller.start_thinking()
+            if permission_manager is not None:
+                permission_manager.set_ui_active(session is not None, _permission_changed)
 
+            ui_controller.start_thinking()
             if session is not None:
                 reader_task = asyncio.create_task(_read_followup_prompts())
 
@@ -1242,6 +1343,8 @@ async def _run_interruptible_agent(
                         await reader_task
                     except (asyncio.CancelledError, Exception):
                         pass
+                if permission_manager is not None:
+                    permission_manager.set_ui_active(False)
                 ui_controller.finish_stream()
                 ui_controller.set_interactive_prompt(False)
                 if original_console_file is not None:
