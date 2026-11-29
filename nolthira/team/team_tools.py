@@ -252,11 +252,12 @@ def build_team_agent_registry(
     registry = ToolRegistry()
 
     fs_tools = get_filesystem_tools(root_dir)
+    read_only_filesystem_tools = {"read_file", "list_dir", "search_files"}
     if "filesystem" in toolsets:
         for t in fs_tools:
-            if read_only_fs and t.name in ("write_file", "patch_file"):
+            if read_only_fs and t.name not in read_only_filesystem_tools:
                 continue
-            if t.name in ("write_file", "patch_file"):
+            if t.name in ("write_file", "append_file", "patch_file", "update_env"):
                 registry.register(_wrap_file_tracker(t, board, agent_id))
             else:
                 registry.register(t)
