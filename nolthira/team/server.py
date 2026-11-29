@@ -224,7 +224,7 @@ state = DashboardState()
 app = FastAPI(title="Nolthira AI Team Dashboard")
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?$",
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
     allow_methods=["GET"],
     allow_headers=[],
 )
