@@ -166,6 +166,11 @@ class TerminalPermissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await permissions.authorize("npm test", RiskLevel.SAFE, "safe"))
 
 
+    async def test_explicit_auto_approve_bypasses_interactive_prompt(self):
+        permissions = TerminalPermissionManager(interactive=True, auto_approve=True)
+        self.assertTrue(await permissions.authorize("npm install", RiskLevel.SUSPICIOUS, "package install"))
+        self.assertIsNone(permissions.current_request)
+
     async def test_interactive_request_waits_for_allow_once_decision(self):
         permissions = TerminalPermissionManager(interactive=True)
         command = asyncio.create_task(
