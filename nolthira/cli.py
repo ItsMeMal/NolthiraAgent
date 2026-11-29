@@ -72,6 +72,15 @@ pt_style = Style.from_dict({
     'bottom-toolbar': 'bg:#0f172a #94a3b8',
     'bottom-toolbar.key': '#00ffd7 bold',
     'bottom-toolbar.sep': '#334155',
+    'busy-toolbar': 'bg:#0f172a #94a3b8',
+    'busy-toolbar.title': 'bg:#0f172a #00ffd7 bold',
+    'busy-toolbar.state': 'bg:#0f172a #fbbf24 bold',
+    'busy-toolbar.meta': 'bg:#0f172a #94a3b8',
+    'busy-toolbar.active': 'bg:#0f172a #38bdf8',
+    'busy-toolbar.done': 'bg:#0f172a #22c55e bold',
+    'busy-toolbar.error': 'bg:#0f172a #fb7185 bold',
+    'busy-toolbar.queued': 'bg:#0f172a #fbbf24 bold',
+    'busy-toolbar.hint': 'bg:#0f172a #64748b',
     'completion-menu.completion': 'bg:#1e1e2e #cdd6f4',
     'completion-menu.completion.current': 'bg:#00d7af #11111b bold',
     'completion-menu.meta.completion': 'bg:#181825 #94a3b8',
@@ -201,7 +210,7 @@ async def main_async():
     active_mode = get_mode(args.mode or config.AGENT_MODE).id
 
     # Dedicated UI controller for collision-free live streaming & spinners
-    ui_controller = AgentUIController(model_name=llm.model, console_instance=console, mode_id=active_mode)
+    ui_controller = AgentUIController(model_name=llm.model, console_instance=console, mode_id=active_mode, provider_name=active_provider.name)
     llm.on_usage = ui_controller.on_usage
 
     # Subagent orchestrator manager
@@ -1070,7 +1079,7 @@ async def main_async():
                     )
 
             # Smooth ReAct execution with live streaming & Ctrl+C / Esc interrupt
-            await _run_interruptible_agent(agent, text, ui_controller, console)
+            await _run_interruptible_agent(agent, text, ui_controller, console, session)
 
         except (KeyboardInterrupt, EOFError):
             ui_controller.stop_status()
@@ -1117,16 +1126,82 @@ async def _watch_interrupt_keys(target_task: asyncio.Task, stop_evt: asyncio.Eve
         await asyncio.sleep(0.06)
 
 
-async def _run_interruptible_agent(agent: NolthiraAgent, text: str, ui_controller: AgentUIController, console_out):
-    """Run agent.run(text) with Ctrl+C and Esc interruption that stops the AI without exiting CLI."""
+async def _run_interruptible_agent(
+    agent: NolthiraAgent,
+    text: str,
+    ui_controller: AgentUIController,
+    console_out,
+    session: Optional[PromptSession] = None,
+):
+    """Run an agent while accepting follow-up prompts into the current session."""
+    from prompt_toolkit.patch_stdout import patch_stdout
+
     loop = asyncio.get_running_loop()
-    agent_task = asyncio.create_task(agent.run(text))
-    stop_evt = asyncio.Event()
-    key_task = asyncio.create_task(_watch_interrupt_keys(agent_task, stop_evt))
+    queued_messages: asyncio.Queue = asyncio.Queue(maxsize=12)
+
+    def _queue_changed(count: int):
+        ui_controller.set_queued_messages(count)
+
+    async def _run_agent_with_queued_followups():
+        prompt = text
+        result = ""
+        while True:
+            result = await agent.run(
+                prompt,
+                input_queue=queued_messages,
+                on_input_queue_change=_queue_changed,
+            )
+            # A message typed during final synthesis can arrive after the ReAct
+            # loop's last safe injection point. Start it as the next turn rather
+            # than dropping it when the busy prompt closes.
+            try:
+                prompt = queued_messages.get_nowait()
+                queued_messages.task_done()
+            except asyncio.QueueEmpty:
+                break
+            _queue_changed(queued_messages.qsize())
+        return result
+
+    agent_task = asyncio.create_task(_run_agent_with_queued_followups())
+    reader_task: Optional[asyncio.Task] = None
 
     def _trigger_cancel():
         if not agent_task.done():
             agent_task.cancel()
+
+    async def _read_followup_prompts():
+        if session is None:
+            return
+        ui_controller.bind_prompt_session(session)
+        while not agent_task.done():
+            try:
+                message = await session.prompt_async(
+                    "  ↳ follow-up (queued) ❯ ",
+                    bottom_toolbar=ui_controller.render_busy_toolbar,
+                )
+            except (KeyboardInterrupt, EOFError):
+                _trigger_cancel()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                console_out.print(f"\n  [yellow]Busy input closed: {exc}[/yellow]")
+                return
+
+            message = (message or "").strip()
+            if not message:
+                continue
+            if message.lower() in {"/interrupt", "/cancel", "/stop"}:
+                _trigger_cancel()
+                return
+            if queued_messages.full():
+                console_out.print(
+                    "\n  [yellow]Follow-up queue is full (12 messages). Wait for a message to be processed.[/yellow]"
+                )
+                continue
+
+            await queued_messages.put(message)
+            _queue_changed(queued_messages.qsize())
 
     used_loop_sig = False
     prev_sigint = None
@@ -1138,22 +1213,39 @@ async def _run_interruptible_agent(agent: NolthiraAgent, text: str, ui_controlle
             prev_sigint = signal.getsignal(signal.SIGINT)
             signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(_trigger_cancel))
 
-        ui_controller.start_thinking()
-        try:
-            await agent_task
-        except asyncio.CancelledError:
-            ui_controller.finish_stream()
-            console_out.print("\n  [bold #f59e0b]⚡ Interrupted by user — AI stopped.[/bold #f59e0b] [dim](Session preserved)[/dim]\n")
-        finally:
-            ui_controller.finish_stream()
-    finally:
-        stop_evt.set()
-        if not key_task.done():
-            key_task.cancel()
+        # Prompt Toolkit owns terminal input while the agent runs. Rich output is
+        # routed through its stdout proxy so tool panels and streamed tokens do
+        # not overwrite the active follow-up prompt.
+        with patch_stdout():
+            original_console_file = getattr(ui_controller.console, "_file", None)
+            if original_console_file is not None:
+                ui_controller.console._file = sys.stdout
+            ui_controller.set_interactive_prompt(session is not None)
+            ui_controller.start_thinking()
+
+            if session is not None:
+                reader_task = asyncio.create_task(_read_followup_prompts())
+
             try:
-                await key_task
-            except (asyncio.CancelledError, Exception):
-                pass
+                await agent_task
+            except asyncio.CancelledError:
+                ui_controller.finish_stream()
+                console_out.print(
+                    "\n  [bold #f59e0b]⚡ Interrupted by user — AI stopped.[/bold #f59e0b] "
+                    "[dim](Session preserved)[/dim]\n"
+                )
+            finally:
+                if reader_task and not reader_task.done():
+                    reader_task.cancel()
+                    try:
+                        await reader_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                ui_controller.finish_stream()
+                ui_controller.set_interactive_prompt(False)
+                if original_console_file is not None:
+                    ui_controller.console._file = original_console_file
+    finally:
         if used_loop_sig:
             try:
                 loop.remove_signal_handler(signal.SIGINT)
