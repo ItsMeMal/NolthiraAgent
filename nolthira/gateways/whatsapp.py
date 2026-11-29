@@ -32,7 +32,17 @@ class WhatsAppGateway(BaseGateway):
 
     @property
     def verify_token(self) -> str:
-        return os.getenv("WHATSAPP_VERIFY_TOKEN", "").strip
+        return os.getenv("WHATSAPP_VERIFY_TOKEN", "").strip()
+
+    def _is_valid_webhook_verification(
+        self, mode: Optional[str], provided_token: Optional[str]
+    ) -> bool:
+        expected_token = self.verify_token
+        return bool(
+            expected_token
+            and mode == "subscribe"
+            and hmac.compare_digest(provided_token or "", expected_token)
+        )
 
     @property
     def app_secret(self) -> str:
@@ -329,7 +339,7 @@ class WhatsAppGateway(BaseGateway):
             hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
             hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
         ):
-            if self.verify_token and hub_mode == "subscribe" and hmac.compare_digest(hub_verify_token or "", self.verify_token):
+            if self._is_valid_webhook_verification(hub_mode, hub_verify_token):
                 return PlainTextResponse(content=hub_challenge or "", status_code=200)
             return Response(status_code=403)
 
