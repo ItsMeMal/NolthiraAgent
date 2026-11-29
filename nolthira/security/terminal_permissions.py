@@ -150,10 +150,12 @@ class TerminalPermissionManager:
             return True
         if self.session_policy == "deny":
             return False
+        if self.auto_approve:
+            return True
 
         risk_name = str(getattr(risk_level, "value", risk_level)).upper()
         if not self.interactive:
-            return self.auto_approve or risk_name == "SAFE"
+            return risk_name == "SAFE"
 
         loop = asyncio.get_running_loop()
         request = TerminalPermissionRequest(
