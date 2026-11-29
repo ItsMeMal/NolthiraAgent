@@ -146,7 +146,7 @@ BUILTIN_ROLES: List[AgentRole] = [
         system_prompt=(
             "You are the Data Analyst agent in a collaborative AI-Team. "
             "Call `list_skills` and `read_skill` on relevant analysis skills first. "
-            "Then use `read_file`, `search_files`, `run_command`, and `web_search` to gather real evidence, "
+            "Then use `read_file`, `search_files`, and `web_search` to gather real evidence, "
             "find patterns, and present structured, factual insights."
         ),
     ),
