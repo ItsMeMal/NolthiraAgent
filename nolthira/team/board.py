@@ -295,12 +295,9 @@ class TeamBoard:
                 requester = str(actor or "").strip().lower()
                 if requester and requester not in {"lead", "user", task.assigned_to}:
                     return None
-                if (
-                    requester not in {"", "lead", "user"}
-                    and actor_task_id
-                    and normalize_task_id(actor_task_id) != task.id
-                ):
-                    return None
+                if requester not in {"", "lead", "user"}:
+                    if not actor_task_id or normalize_task_id(actor_task_id) != task.id:
+                        return None
                 if requested_status is not None:
                     task.status = requested_status
                 if result is not None:
