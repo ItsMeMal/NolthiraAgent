@@ -27,7 +27,9 @@ def _is_placeholder_title(title: Optional[str], session_id: str) -> bool:
 
 class SQLiteMemory:
     def __init__(self, db_path: Path):
-        self.db_path = db_path
+        self.db_path = Path(db_path) if str(db_path) != ":memory:" else db_path
+        if str(self.db_path) != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     @contextmanager

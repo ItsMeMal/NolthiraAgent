@@ -6,6 +6,7 @@ from nolthira.config import (
     NOLTHIRA_HOME,
     migrate_legacy_env_file,
     migrate_legacy_home,
+    resolve_memory_db_path,
 )
 
 
@@ -114,6 +115,27 @@ class WindowsInstallerRegressionTests(unittest.TestCase):
         )
         self.assertIn('& $venvPython -c "import nolthira.cli"', installer)
         self.assertIn("Nolthira CLI import check failed", installer)
+
+
+class MemoryDbPathResolutionTests(unittest.TestCase):
+    def test_relative_memory_db_anchors_to_nolthira_home_instead_of_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / ".nolthira"
+            home.mkdir()
+            env_file = home / ".env"
+            env_file.write_text("NOLTHIRA_MEMORY_DB=nolthira_memory.db\n", encoding="utf-8")
+            resolved = resolve_memory_db_path("nolthira_memory.db", env_file, home, root / "engine")
+            self.assertEqual(resolved, home / "nolthira_memory.db")
+
+    def test_tilde_memory_db_expands_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / ".nolthira"
+            home.mkdir()
+            resolved = resolve_memory_db_path("~/.nolthira/nolthira_memory.db", home / ".env", home, root / "engine")
+            self.assertTrue(resolved.is_absolute())
+            self.assertEqual(resolved.name, "nolthira_memory.db")
 
 
 if __name__ == "__main__":

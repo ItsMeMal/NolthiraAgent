@@ -151,6 +151,50 @@ except OSError as exc:
 migrate_legacy_process_env()
 load_dotenv(ENV_PATH, override=True)
 
+def resolve_memory_db_path(
+    raw_value: str | None,
+    env_path: Path,
+    nolthira_home: Path,
+    codebase_dir: Path,
+) -> Path:
+    """Resolve MEMORY_DB_PATH safely so relative DB values never target read-only '/' or scatter across CWDs."""
+    default_base = nolthira_home if nolthira_home.exists() else codebase_dir
+    raw = (raw_value or "").strip()
+    if not raw:
+        target = default_base / "nolthira_memory.db"
+    elif raw == ":memory:":
+        return Path(raw)
+    else:
+        cand = Path(raw).expanduser()
+        if cand.is_absolute():
+            target = cand
+        else:
+            anchor = env_path.parent if env_path and env_path.parent.exists() else default_base
+            target = anchor / cand
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not os.access(str(target.parent), os.W_OK):
+            raise PermissionError(f"Directory not writable: {target.parent}")
+        if target.exists() and not os.access(str(target), os.W_OK):
+            raise PermissionError(f"Database file not writable: {target}")
+    except OSError:
+        fallback = nolthira_home / target.name
+        try:
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            if os.access(str(fallback.parent), os.W_OK):
+                return fallback
+        except OSError:
+            pass
+        tmp_fallback = Path(os.path.join(os.getenv("TMPDIR") or "/tmp", ".nolthira", target.name))
+        try:
+            tmp_fallback.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return tmp_fallback
+    return target
+
+
 # Preserve the existing SQLite database contents while renaming its default file.
 _LEGACY_MEMORY_DB = NOLTHIRA_HOME / "nexus_memory.db"
 _CANONICAL_MEMORY_DB = NOLTHIRA_HOME / "nolthira_memory.db"
@@ -209,12 +253,12 @@ class Config:
     TEMPERATURE: float = float(os.getenv("NOLTHIRA_TEMPERATURE", "0.7"))
     MAX_STEPS: int = int(os.getenv("NOLTHIRA_MAX_STEPS", "25"))
 
-    _default_db = (
-        _CANONICAL_MEMORY_DB
-        if NOLTHIRA_HOME.exists()
-        else CODEBASE_DIR / "nolthira_memory.db"
+    MEMORY_DB_PATH: Path = resolve_memory_db_path(
+        os.getenv("NOLTHIRA_MEMORY_DB"),
+        ENV_PATH,
+        NOLTHIRA_HOME,
+        CODEBASE_DIR,
     )
-    MEMORY_DB_PATH: Path = Path(os.getenv("NOLTHIRA_MEMORY_DB", str(_default_db)))
     SCREENSHOTS_DIR: Path = NOLTHIRA_HOME / "screenshots"
     AUTO_APPROVE: bool = os.getenv("NOLTHIRA_AUTO_APPROVE", "false").lower() in ("true", "1", "yes")
 
