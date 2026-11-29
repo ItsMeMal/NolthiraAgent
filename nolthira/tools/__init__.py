@@ -36,19 +36,13 @@ def create_default_registry(
     llm_client: Optional[Any] = None,
     toolset_manager: Optional[Any] = None,
     profile: Optional[str] = None,
-    terminal_permission_manager: Optional[Any] = None,
 ) -> ToolRegistry:
     """Build every available tool once, then enforce the selected named profile."""
     registry = ToolRegistry()
-    registry.terminal_permission_manager = terminal_permission_manager
 
     # Toolsets are explicit categories rather than an unclassified global tool list.
     _register_group(registry, "filesystem", get_filesystem_tools(root_dir))
-    _register_group(
-        registry,
-        "terminal",
-        get_terminal_tools(root_dir, permission_manager=terminal_permission_manager),
-    )
+    _register_group(registry, "terminal", get_terminal_tools(root_dir))
     _register_group(registry, "memory", get_memory_tools(memory))
     _register_group(registry, "skills", get_skill_tools(skill_manager))
     _register_group(registry, "web", get_web_tools())

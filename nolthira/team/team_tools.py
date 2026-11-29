@@ -34,12 +34,7 @@ def _wrap_file_tracker(tool: Tool, board: TeamBoard, agent_id: str) -> Tool:
         res_str = str(res)
         path = kwargs.get("path", "")
         if path and res_str.startswith("Successfully"):
-            action = {
-                "write_file": "written",
-                "append_file": "appended",
-                "patch_file": "patched",
-                "update_env": "updated environment",
-            }.get(tool.name, "updated")
+            action = "written" if tool.name == "write_file" else "patched"
             await board.record_file(path=path, action=action, agent_id=agent_id)
         return res
 
@@ -55,7 +50,6 @@ def get_team_collaboration_tools(
     board: TeamBoard,
     agent_id: str,
     allow_task_creation: bool = True,
-    active_task_id: Optional[str] = None,
 ) -> List[Tool]:
     """Create shared Task Board and Mailbox tools bound to a specific agent."""
 
@@ -83,13 +77,7 @@ def get_team_collaboration_tools(
         norm_status = (status or "").strip().lower()
         if norm_status not in allowed:
             return f"Invalid status '{status}'. Must be one of: {', '.join(sorted(allowed))}."
-        updated = await board.update_task(
-            task_id=task_id.strip(),
-            status=norm_status,
-            result=result,
-            actor=agent_id,
-            actor_task_id=active_task_id,
-        )
+        updated = await board.update_task(task_id=task_id.strip(), status=norm_status, result=result)
         if not updated:
             return f"Task '{task_id}' not found."
         return f"Updated {updated.id} -> {updated.status}"
@@ -254,25 +242,22 @@ def build_team_agent_registry(
     parent_registry: Optional[ToolRegistry] = None,
     read_only_fs: bool = False,
     allow_task_creation: bool = False,
-    active_task_id: Optional[str] = None,
 ) -> ToolRegistry:
     """Build a complete ToolRegistry for a Team Lead or Specialist Teammate."""
     registry = ToolRegistry()
 
     fs_tools = get_filesystem_tools(root_dir)
-    read_only_filesystem_tools = {"read_file", "list_dir", "search_files"}
     if "filesystem" in toolsets:
         for t in fs_tools:
-            if read_only_fs and t.name not in read_only_filesystem_tools:
+            if read_only_fs and t.name in ("write_file", "patch_file"):
                 continue
-            if t.name in ("write_file", "append_file", "patch_file", "update_env"):
+            if t.name in ("write_file", "patch_file"):
                 registry.register(_wrap_file_tracker(t, board, agent_id))
             else:
                 registry.register(t)
 
-    if "terminal" in toolsets and not read_only_fs:
-        permission_manager = getattr(parent_registry, "terminal_permission_manager", None)
-        for t in get_terminal_tools(root_dir, permission_manager=permission_manager):
+    if "terminal" in toolsets:
+        for t in get_terminal_tools(root_dir):
             registry.register(t)
 
     if "web" in toolsets:
@@ -287,9 +272,8 @@ def build_team_agent_registry(
         for t in get_skill_tools(skill_manager):
             registry.register(t)
 
-    # MCP tools are powerful and have no reliable read-only metadata.
-    # Forward them only to roles that are explicitly permitted to mutate the workspace.
-    if parent_registry is not None and not read_only_fs:
+    # Forward active MCP tools from parent registry if available
+    if parent_registry is not None:
         for t in parent_registry.get_all():
             if t.name.startswith("mcp_") and registry.get(t.name) is None:
                 registry.register(t)
@@ -299,7 +283,6 @@ def build_team_agent_registry(
         board=board,
         agent_id=agent_id,
         allow_task_creation=allow_task_creation,
-        active_task_id=active_task_id,
     ):
         registry.register(t)
 
