@@ -245,14 +245,21 @@ async def run_team_with_ui(
     root_dir: Optional[Path] = None,
     parent_registry=None,
     use_dashboard_state: bool = True,
+    session=None,
+    terminal_permission_manager=None,
 ) -> Optional[TeamRun]:
-    """
-    Execute ONE AI-Team run and render the live Rich Terminal TUI from its TeamBoard.
-    """
+    """Execute one AI-Team mission with a live CLI operations view and terminal approvals."""
+    from prompt_toolkit.patch_stdout import patch_stdout
+
     start_total = time.monotonic()
     spinner_frame = 0
     board_holder: Dict[str, Optional[TeamBoard]] = {"board": None}
     dashboard_url = ""
+    permission_manager = terminal_permission_manager or getattr(
+        parent_registry, "terminal_permission_manager", None
+    )
+    agent_task: Optional[asyncio.Task] = None
+    permission_reader: Optional[asyncio.Task] = None
 
     async def _launch() -> Optional[TeamRun]:
         if use_dashboard_state:
@@ -285,35 +292,96 @@ async def run_team_with_ui(
             root_dir=root_dir or config.ROOT_DIR,
             parent_registry=parent_registry,
         )
-        b = mgr._build_board(goal=task, preset=preset, mode=mode, roles=roles, include_lead=(mode == "team"))
-        board_holder["board"] = b
-        return await mgr.run_team(task=task, roles=roles, preset=preset, mode=mode, board=b)
+        board = mgr._build_board(goal=task, preset=preset, mode=mode, roles=roles, include_lead=(mode == "team"))
+        board_holder["board"] = board
+        return await mgr.run_team(task=task, roles=roles, preset=preset, mode=mode, board=board)
+
+    def _permission_ui_changed():
+        if session is not None:
+            try:
+                session.app.invalidate()
+            except Exception:
+                pass
+
+    async def _read_terminal_permissions():
+        if session is None or permission_manager is None:
+            return
+        while agent_task is not None and not agent_task.done():
+            request = await permission_manager.wait_for_request()
+            if agent_task.done():
+                return
+            console.print(
+                Panel(
+                    Text(request.command or "(empty command)", style="white"),
+                    title=f"[bold yellow]Terminal permission · {request.risk_level}[/bold yellow]",
+                    subtitle=f"[dim]Reason: {request.reason or 'No additional risk detail'} · request {request.id}[/dim]",
+                    border_style="yellow",
+                    padding=(0, 1),
+                )
+            )
+            while (
+                not agent_task.done()
+                and permission_manager.current_request is not None
+                and permission_manager.current_request.id == request.id
+            ):
+                try:
+                    answer = (await session.prompt_async(
+                        "  ⚠ [a]llow once · [s] allow this session · [d]eny · [x] deny this session ❯ "
+                    )).strip().lower()
+                except (KeyboardInterrupt, EOFError):
+                    permission_manager.resolve("deny_once")
+                    return
+                choices = {
+                    "a": "allow_once",
+                    "allow": "allow_once",
+                    "allow once": "allow_once",
+                    "/allow-once": "allow_once",
+                    "s": "allow_session",
+                    "always": "allow_session",
+                    "allow session": "allow_session",
+                    "/allow-session": "allow_session",
+                    "d": "deny_once",
+                    "deny": "deny_once",
+                    "/deny": "deny_once",
+                    "x": "deny_session",
+                    "deny session": "deny_session",
+                    "/deny-session": "deny_session",
+                }
+                selected = choices.get(answer)
+                if selected and permission_manager.resolve(selected):
+                    break
+                console.print("  [yellow]Choose a, s, d, or x to resolve this terminal request.[/yellow]")
 
     agent_task = asyncio.create_task(_launch())
+    if permission_manager is not None:
+        permission_manager.set_ui_active(session is not None, _permission_ui_changed)
+    if session is not None and permission_manager is not None:
+        permission_reader = asyncio.create_task(_read_terminal_permissions())
 
     try:
-        with Live(
-            _render_board_panel(None, task, roles, mode, 0.0, 0, dashboard_url),
-            console=console,
-            refresh_per_second=8,
-            transient=False,
-        ) as live:
-            while not agent_task.done():
-                spinner_frame += 1
+        with patch_stdout():
+            with Live(
+                _render_board_panel(None, task, roles, mode, 0.0, 0, dashboard_url),
+                console=console,
+                refresh_per_second=8,
+                transient=False,
+            ) as live:
+                while not agent_task.done():
+                    spinner_frame += 1
+                    elapsed = time.monotonic() - start_total
+                    live.update(
+                        _render_board_panel(
+                            board_holder["board"], task, roles, mode, elapsed, spinner_frame, dashboard_url
+                        )
+                    )
+                    await asyncio.sleep(0.12)
+
                 elapsed = time.monotonic() - start_total
                 live.update(
                     _render_board_panel(
                         board_holder["board"], task, roles, mode, elapsed, spinner_frame, dashboard_url
                     )
                 )
-                await asyncio.sleep(0.12)
-
-            elapsed = time.monotonic() - start_total
-            live.update(
-                _render_board_panel(
-                    board_holder["board"], task, roles, mode, elapsed, spinner_frame, dashboard_url
-                )
-            )
     except asyncio.CancelledError:
         if not agent_task.done():
             agent_task.cancel()
@@ -323,6 +391,15 @@ async def run_team_with_ui(
                 pass
         console.print("\n  [bold #f59e0b]AI-Team mission cancelled by user.[/bold #f59e0b]\n")
         raise
+    finally:
+        if permission_reader is not None and not permission_reader.done():
+            permission_reader.cancel()
+            try:
+                await permission_reader
+            except (asyncio.CancelledError, Exception):
+                pass
+        if permission_manager is not None:
+            permission_manager.set_ui_active(False)
 
     run = agent_task.result()
     board = board_holder["board"]
@@ -349,8 +426,12 @@ async def run_team_with_ui(
     total = time.monotonic() - start_total
     tools_total = len(board.tool_events) if board else 0
     files_total = len(board.files_touched) if board else 0
+    run_state = board.status if board else ("failed" if run and run.error else "completed")
+    state_style = "bold #22c55e" if run_state == "completed" else "bold #f59e0b"
     console.print(
-        f"  [bold #22c55e]AI-Team completed[/bold #22c55e]  "
+        f"  [{state_style}]AI-Team {run_state.upper()}[/{state_style}]  "
         f"[dim]{len(roles)} specialists · {tools_total} tool calls · {files_total} files · {total:.1f}s[/dim]\n"
     )
+    if run and run.error:
+        console.print(f"  [bold #fb7185]Incomplete:[/bold #fb7185] {run.error}\n")
     return run
