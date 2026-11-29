@@ -1,13 +1,14 @@
 """
 nolthira/team/manager.py
-TeamManager — Real Autonomous AI-Team Orchestrator.
+TeamManager — Collaborative Multi-Agent AI-Team Orchestrator.
 
-Instead of sequential text-only LLM calls ("pipeline"), orchestrates real
-tool-using NolthiraAgent specialists around a Shared Task Board & Team Mailbox:
-  1. Team Lead inspects workspace & creates concrete tasks with dependencies
-  2. Wave Scheduler executes independent tasks in parallel & dependent tasks in order
-  3. Reviewers / QA Testers inspect real files, run tests, and can request fixes
-  4. Team Lead synthesizes verified results and touched files
+Implements true collaborative multi-agent execution around TeamBoard:
+  1. Adaptive Team Leader planning & mid-flight replanning on findings/blockers
+  2. Active Shared Workspace (findings, architectural decisions, specs, files)
+  3. Live Agent-to-Agent Communication & Peer Consultation (`team_ask_teammate`)
+  4. Priority & Dependency Task Coordination (`depends_on`, failure propagation)
+  5. Mandatory Cross-Review & Feedback Loop (`in_review` -> `changes_requested` -> revision -> re-review)
+  6. Final Integration & Verification Gate before completion
 """
 
 from __future__ import annotations
@@ -22,9 +23,11 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..config import config
 from .agent import BUILTIN_ROLES, BUILTIN_ROLES_BY_ID, LEAD_ROLE, AgentRole, TeamAgent
-from .board import TeamBoard, TeamTask
+from .board import REVIEWER_ROLE_IDS, TeamBoard, TeamTask
 
 logger = logging.getLogger(__name__)
+
+_BUILD_ROLE_IDS = {"coder", "backend", "frontend", "devops", "writer"}
 
 
 @dataclass
@@ -41,8 +44,9 @@ class TeamRun:
     def summary(self) -> str:
         """Return a structured summary string for CLI / messaging gateways."""
         if self.board and self.board.summary:
+            status_tag = f" · {self.board.status}" if self.board.status != "completed" else ""
             lines = [
-                f"👥 AI-Team [{self.mode}] · {self.elapsed_s:.1f}s",
+                f"👥 AI-Team [{self.mode}{status_tag}] · {self.elapsed_s:.1f}s",
                 f"📋 Mission: {self.task}",
                 "",
                 self.board.summary.strip(),
@@ -69,6 +73,8 @@ class TeamRun:
 PRESET_TEAMS: Dict[str, List[str]] = {
     "dev":      ["planner", "coder", "reviewer", "tester"],
     "fulldev":  ["planner", "coder", "reviewer", "tester", "writer", "devops"],
+    "webapp":   ["researcher", "designer", "backend", "frontend", "reviewer", "tester"],
+    "product":  ["researcher", "planner", "designer", "backend", "frontend", "tester", "reviewer", "security"],
     "audit":    ["security", "reviewer"],
     "docs":     ["writer"],
     "analysis": ["analyst"],
@@ -80,17 +86,18 @@ def auto_mode(preset: str, custom_roles: List[str]) -> str:
     """
     Pick the best coordination strategy:
     - "parallel" when only independent read/audit/analysis roles run without build/plan steps
-    - "team" (Lead-coordinated task graph with parallel waves where possible) for everything else
+    - "team" (Lead-coordinated adaptive collaborative loop) for everything else
     """
     if preset in {"audit", "review", "analysis", "docs"} and not custom_roles:
         return "parallel"
-    if custom_roles and not any(r in {"planner", "coder", "tester", "devops", "writer"} for r in custom_roles):
+    team_markers = {"researcher", "planner", "designer", "backend", "frontend", "coder", "tester", "devops", "writer"}
+    if custom_roles and not any(r in team_markers for r in custom_roles):
         return "parallel"
     return "team"
 
 
 class TeamManager:
-    """Coordinates an autonomous AI-Team using shared TeamBoard and real NolthiraAgent tools."""
+    """Coordinates a collaborative AI-Team using TeamBoard, Shared Workspace, Peer Dialogue, & Review Loops."""
 
     def __init__(
         self,
@@ -143,7 +150,35 @@ class TeamManager:
             )
         return board
 
-    def _make_agent(self, role: AgentRole, board: TeamBoard, allow_task_creation: bool = False) -> TeamAgent:
+    def _build_peer_consult_fn(self, board: TeamBoard, roles: List[str], collab_depth: int = 0):
+        async def _consult(requester: str, recipient: str, question: str, extra_ctx: str = "") -> str:
+            if collab_depth >= 2:
+                return "Consultation depth limit reached; decide based on Shared Workspace context."
+            target_role = LEAD_ROLE if recipient == "lead" else BUILTIN_ROLES_BY_ID.get(recipient)
+            if target_role is None:
+                avail = ", ".join(["lead"] + roles)
+                return f"Role @{recipient} is not found. Available teammates: {avail}"
+            peer = self._make_agent(
+                target_role,
+                board,
+                allow_task_creation=(target_role.id == "lead"),
+                collab_depth=collab_depth + 1,
+            )
+            ws_notes = board.get_workspace_notes(limit=8)
+            notes_txt = "\n".join(f"- ({n.category}) @{n.author}: {n.title} — {n.content[:220]}" for n in ws_notes)
+            combined_ctx = "\n".join(p for p in [extra_ctx, f"Shared Workspace Notes:\n{notes_txt}" if notes_txt else ""] if p)
+            return await peer.answer_peer_question(requester=requester, question=question, extra_context=combined_ctx)
+
+        return _consult
+
+    def _make_agent(
+        self,
+        role: AgentRole,
+        board: TeamBoard,
+        allow_task_creation: bool = False,
+        collab_depth: int = 0,
+    ) -> TeamAgent:
+        peer_fn = self._build_peer_consult_fn(board, getattr(board, "roles", []), collab_depth=collab_depth) if collab_depth < 2 else None
         return TeamAgent(
             role=role,
             llm_client=self.llm,
@@ -154,22 +189,42 @@ class TeamManager:
             parent_registry=self.parent_registry,
             allow_task_creation=allow_task_creation,
             include_persistent_memory=self.include_persistent_memory,
+            peer_consult_fn=peer_fn,
+            collab_depth=collab_depth,
         )
 
     def _format_context_for_task(self, board: TeamBoard, task: TeamTask) -> str:
         lines: List[str] = []
+
+        if task.reviews_task_id:
+            target = board.get_task(task.reviews_task_id)
+            if target:
+                lines.append("### Deliverable Under Cross-Review:")
+                lines.append(
+                    f"- [{target.id}] {target.title} (@{target.assigned_to})\n"
+                    f"  Result: {target.result[:700]}\n"
+                    f"  Files: {', '.join(target.files) if target.files else '(check workspace)'}"
+                )
+
         if task.depends_on:
             lines.append("### Prerequisite Task Results:")
             for dep_id in task.depends_on:
-                dep = next((t for t in board.tasks if t.id == dep_id), None)
-                if dep:
-                    lines.append(f"- [{dep.id}] {dep.title} (@{dep.assigned_to}):\n  {dep.result[:600]}")
+                dep = board.get_task(dep_id)
+                if dep and dep.id != task.reviews_task_id:
+                    lines.append(f"- [{dep.id}] {dep.title} (@{dep.assigned_to}) [{dep.status}]:\n  {dep.result[:600]}")
+
+        notes = board.get_workspace_notes(limit=12)
+        if notes:
+            lines.append("\n### Shared Workspace Findings, Specs & Decisions:")
+            for n in notes:
+                art = f" (files: {', '.join(n.artifacts)})" if n.artifacts else ""
+                lines.append(f"- [{n.category.upper()}] @{n.author} — {n.title}{art}: {n.content[:360]}")
 
         recent_msgs = board.get_messages(for_agent=task.assigned_to, limit=12)
         if recent_msgs:
             lines.append("\n### Recent Team Messages:")
             for m in recent_msgs:
-                lines.append(f"- [{m.timestamp}] {m.sender} -> {m.recipient}: {m.content[:350]}")
+                lines.append(f"- [{m.timestamp}] {m.sender} -> {m.recipient} ({m.kind}): {m.content[:350]}")
 
         if board.files_touched:
             lines.append("\n### Files Already Created/Modified in Workspace:")
@@ -179,7 +234,7 @@ class TeamManager:
         return "\n".join(lines)
 
     async def _populate_fallback_tasks(self, board: TeamBoard, goal: str, roles: List[str], sequential: bool = False) -> None:
-        """Create sensible tasks on the board if Lead did not emit tasks directly or mode is explicit."""
+        """Create a dependency-aware collaborative task graph when Lead does not emit custom tasks."""
         if sequential:
             prev_id: Optional[str] = None
             for rid in roles:
@@ -206,82 +261,275 @@ class TeamManager:
                 )
             return
 
-        # Smart default task graph: planner -> build roles (coder/devops/writer) -> verification roles (reviewer/tester/security/analyst)
-        plan_ids: List[str] = []
-        build_ids: List[str] = []
+        has_reviewers = any(r in REVIEWER_ROLE_IDS for r in roles)
 
-        if "planner" in roles:
-            t = await board.create_task(
-                title="Inspect workspace & design implementation plan",
-                description=f"Inspect existing workspace files and produce a concrete architecture & file list for: {goal}",
-                assigned_to="planner",
-                depends_on=[],
-                created_by="lead",
-            )
-            plan_ids.append(t.id)
-
+        # Wave 1: Discovery & Architecture (researcher / planner / designer)
+        discovery_ids: List[str] = []
         for rid in roles:
-            if rid in ("coder", "devops", "writer", "analyst"):
+            if rid in ("researcher", "planner"):
                 role = BUILTIN_ROLES_BY_ID.get(rid)
                 t = await board.create_task(
-                    title=f"{role.name if role else rid}: implement deliverables",
-                    description=f"Build and write the concrete deliverables in the workspace for: {goal}",
+                    title=f"{role.name if role else rid}: analyze & design architecture",
+                    description=f"Inspect existing workspace/constraints and publish findings & specs in Shared Workspace for: {goal}",
                     assigned_to=rid,
-                    depends_on=list(plan_ids),
+                    depends_on=[],
                     created_by="lead",
+                    priority=1,
+                )
+                discovery_ids.append(t.id)
+
+        design_ids: List[str] = list(discovery_ids)
+        if "designer" in roles:
+            role = BUILTIN_ROLES_BY_ID["designer"]
+            t = await board.create_task(
+                title=f"{role.name}: UX & UI specification",
+                description=f"Design user flow, layout hierarchy, and component specs in Shared Workspace for: {goal}",
+                assigned_to="designer",
+                depends_on=list(discovery_ids),
+                created_by="lead",
+                priority=1,
+            )
+            design_ids.append(t.id)
+
+        # Wave 2: Implementation (backend / frontend / coder / devops / writer / analyst)
+        backend_ids: List[str] = []
+        build_ids: List[str] = []
+        if "backend" in roles:
+            role = BUILTIN_ROLES_BY_ID["backend"]
+            t = await board.create_task(
+                title=f"{role.name}: build API & data layer",
+                description=f"Implement backend APIs/models/services, publish API contract to Shared Workspace, for: {goal}",
+                assigned_to="backend",
+                depends_on=list(discovery_ids),
+                created_by="lead",
+                priority=2,
+                requires_review=has_reviewers,
+            )
+            backend_ids.append(t.id)
+            build_ids.append(t.id)
+
+        for rid in roles:
+            if rid in ("frontend", "coder", "devops", "writer", "analyst"):
+                role = BUILTIN_ROLES_BY_ID.get(rid)
+                deps = list(design_ids)
+                if rid == "frontend" and backend_ids:
+                    deps = list(dict.fromkeys(design_ids + backend_ids))
+                t = await board.create_task(
+                    title=f"{role.name if role else rid}: implement deliverables",
+                    description=f"Build and write real deliverables grounded in Shared Workspace specs for: {goal}",
+                    assigned_to=rid,
+                    depends_on=deps,
+                    created_by="lead",
+                    priority=2,
+                    requires_review=(has_reviewers and rid in _BUILD_ROLE_IDS),
                 )
                 build_ids.append(t.id)
 
-        verify_deps = build_ids if build_ids else plan_ids
+        # Wave 3: Mandatory Cross-Review & Verification (reviewer / tester / security)
+        verify_deps = build_ids if build_ids else design_ids
         for rid in roles:
-            if rid in ("reviewer", "tester", "security"):
+            if rid in REVIEWER_ROLE_IDS:
                 role = BUILTIN_ROLES_BY_ID.get(rid)
                 await board.create_task(
-                    title=f"{role.name if role else rid}: inspect & verify deliverables",
-                    description=f"Inspect the actual files in the workspace, run verification checks/tests if applicable, and report concrete findings for: {goal}",
+                    title=f"{role.name if role else rid}: cross-review & verify deliverables",
+                    description=(
+                        f"Inspect actual workspace deliverables, run verification checks/tests, and call `team_submit_review` "
+                        f"with 'approved' or 'changes_requested' for: {goal}"
+                    ),
                     assigned_to=rid,
                     depends_on=list(verify_deps),
                     created_by="lead",
+                    priority=1,
+                    reviews_task_id=build_ids[0] if len(build_ids) == 1 else "",
                 )
+
+    def _has_covering_review_task(self, board: TeamBoard, build_task: TeamTask) -> bool:
+        """Check whether an open or completed review task already covers build_task.id."""
+        for other in board.tasks:
+            if other.id == build_task.id:
+                continue
+            if other.reviews_task_id == build_task.id:
+                return True
+            deps = board._resolve_deps(other)
+            if build_task.id in deps and other.assigned_to in REVIEWER_ROLE_IDS:
+                if not other.reviews_task_id:
+                    other.reviews_task_id = build_task.id
+                return True
+        return False
+
+    async def _post_task_review_transition(
+        self,
+        board: TeamBoard,
+        task: TeamTask,
+        output: str,
+        roles: List[str],
+        mode: str,
+        task_count_before: int,
+    ) -> None:
+        """Apply cross-review gate state transitions after a specialist finishes a task."""
+        has_reviewers = any(r in REVIEWER_ROLE_IDS for r in roles)
+        latest = board.get_task(task.id)
+        if not latest or latest.status in ("failed", "blocked", "needs_revision"):
+            return
+
+        # 1) Deliverable completed -> enter in_review when review coverage exists or is auto-scheduled
+        is_build_deliverable = (
+            (latest.assigned_to in _BUILD_ROLE_IDS or latest.requires_review)
+            and not latest.reviews_task_id
+            and not latest.parent_task_id
+        )
+        if is_build_deliverable and has_reviewers and mode == "team":
+            covered = self._has_covering_review_task(board, latest)
+            if not covered and len(board.tasks) < 20:
+                reviewer_role = next((r for r in ("reviewer", "tester", "security") if r in roles), "reviewer")
+                await board.create_task(
+                    title=f"Cross-review {latest.id}: {latest.title[:44]}",
+                    description=(
+                        f"Perform mandatory cross-review of [{latest.id}] (@{latest.assigned_to}). "
+                        f"Inspect actual files/tests and call `team_submit_review(task_id='{latest.id}', verdict='approved'|'changes_requested', feedback=...)`."
+                    ),
+                    assigned_to=reviewer_role,
+                    depends_on=[latest.id],
+                    created_by="lead",
+                    priority=1,
+                    reviews_task_id=latest.id,
+                )
+                covered = True
+            if covered and latest.review_status != "approved":
+                await board.update_task(
+                    latest.id,
+                    status="in_review",
+                    review_status="pending_review",
+                    result=latest.result or output[:1200],
+                )
+            return
+
+        # 2) Review task completed -> finalize linked deliverables if reviewer approved cleanly or created no rejections
+        is_review_task = bool(latest.reviews_task_id) or latest.assigned_to in REVIEWER_ROLE_IDS
+        if is_review_task and latest.status == "completed":
+            created_fix = len(board.tasks) > task_count_before and any(
+                tk.created_by == latest.assigned_to and tk.id != latest.id
+                for tk in board.tasks[task_count_before:]
+            )
+            linked_targets: List[TeamTask] = []
+            if latest.reviews_task_id:
+                tgt = board.get_task(latest.reviews_task_id)
+                if tgt:
+                    linked_targets.append(tgt)
+            else:
+                for dep_id in board._resolve_deps(latest):
+                    tgt = board.get_task(dep_id)
+                    if tgt and tgt.status == "in_review":
+                        linked_targets.append(tgt)
+
+            for tgt in linked_targets:
+                if tgt.status == "in_review" and tgt.review_status != "changes_requested" and not created_fix:
+                    await board.update_task(
+                        tgt.id,
+                        status="completed",
+                        review_status="approved",
+                        reviewed_by=latest.assigned_to,
+                        review_feedback=tgt.review_feedback or output[:400],
+                    )
+
+    async def _maybe_replan_with_lead(self, board: TeamBoard, roles: List[str]) -> bool:
+        """Invoke Team Leader dynamically when teammates report blockers/findings or failures stall progress."""
+        if board.mode != "team" or self.memory is None or self.skill_manager is None:
+            return False
+        if board.replan_count >= 3:
+            return False
+
+        has_failures = any(t.status in ("failed", "blocked") for t in board.tasks)
+        has_stalled_open = (not board.get_ready_tasks()) and board.has_open_tasks()
+        should_replan = board.needs_replan or has_stalled_open or (has_failures and not board.get_ready_tasks())
+        if not should_replan:
+            return False
+
+        board.replan_count += 1
+        reason = board.replan_reason or ("Task failures/blockers stalled workflow" if has_failures else "Stalled task dependencies")
+        board.needs_replan = False
+        board.replan_reason = ""
+        board.status = "replanning"
+        await board.emit("board_update", {"run_id": board.id, "tasks": [t.to_dict() for t in board.tasks]})
+
+        lead_agent = self._make_agent(LEAD_ROLE, board, allow_task_creation=True)
+        tasks_before = len(board.tasks)
+        reopen_snap = {t.id: t.status for t in board.tasks}
+        notes_preview = "\n".join(
+            f"- ({n.category} · {n.signal}) @{n.author}: {n.title} — {n.content[:240]}"
+            for n in board.get_workspace_notes(limit=10)
+        )
+        replan_prompt = (
+            f"ADAPTIVE REPLANNING CHECKPOINT (#{board.replan_count}) for Mission: {board.goal}\n"
+            f"Trigger Reason: {reason}\n\n"
+            f"Recent Shared Workspace Notes:\n{notes_preview or '(none)'}\n\n"
+            "Call `team_read_board` and `team_read_workspace` now. Adapt the plan based on teammates' findings/failures:\n"
+            "- Use `team_reassign_task` to reassign or reopen failed/blocked tasks.\n"
+            "- Use `team_create_task` to add missing prerequisite, fix, or recovery tasks.\n"
+            "- Post coordination instructions with `team_send_message(recipient='all', ...)`."
+        )
+        await lead_agent.run(replan_prompt)
+        board.status = "executing"
+
+        made_progress = len(board.tasks) > tasks_before or any(
+            t.status != reopen_snap.get(t.id) for t in board.tasks
+        )
+        return made_progress
 
     async def _run_wave_loop(
         self,
         board: TeamBoard,
         roles: List[str],
         results: Dict[str, str],
-        max_waves: int = 10,
+        max_waves: int = 16,
     ) -> None:
-        """Execute ready tasks wave-by-wave until all tasks are resolved."""
+        """Execute ready tasks wave-by-wave with mandatory review transitions & adaptive replanning."""
         stall_count = 0
         for _ in range(max_waves):
+            await board.propagate_dependency_blocks()
+
+            if board.needs_replan:
+                await self._maybe_replan_with_lead(board, roles)
+
             ready = board.get_ready_tasks()
             if not ready:
-                if board.has_open_tasks():
-                    # Deadlock: pending tasks but none ready → unblock by clearing deps on the first pending task
-                    unblocked = await board.unblock_stalled_tasks()
-                    if unblocked:
-                        stall_count += 1
-                        if stall_count <= 3:
-                            continue  # retry with cleared deps
-                break
+                if await self._maybe_replan_with_lead(board, roles):
+                    ready = board.get_ready_tasks()
+                if not ready:
+                    if board.has_open_tasks():
+                        unblocked = await board.unblock_stalled_tasks()
+                        if unblocked:
+                            stall_count += 1
+                            if stall_count <= 3:
+                                continue
+                    break
 
-            stall_count = 0  # reset on successful wave
+            stall_count = 0
 
             async def _execute_task(t: TeamTask):
                 target_role_id = t.assigned_to if t.assigned_to in BUILTIN_ROLES_BY_ID else (roles[0] if roles else "coder")
                 role = BUILTIN_ROLES_BY_ID.get(target_role_id, BUILTIN_ROLES[1])
                 await board.update_task(t.id, status="in_progress")
                 ctx = self._format_context_for_task(board, t)
-                # Allow reviewer/tester/coder to report bugs or follow-ups, capped against runaway creation
-                can_create = len(board.tasks) < 14
+                can_create = len(board.tasks) < 20
+                task_count_before = len(board.tasks)
                 agent = self._make_agent(role, board, allow_task_creation=can_create)
                 out = await agent.run(task=t.description, context=ctx, task_id=t.id)
                 results[target_role_id] = out
-                # Ensure task status transitions out of in_progress even if model didn't call team_update_task
+
                 current_status = next((tk.status for tk in board.tasks if tk.id == t.id), "in_progress")
                 if current_status == "in_progress":
                     final_status = "failed" if out.startswith("Error in ") else "completed"
                     await board.update_task(t.id, status=final_status, result=out[:1200])
+
+                await self._post_task_review_transition(
+                    board=board,
+                    task=t,
+                    output=out,
+                    roles=roles,
+                    mode=board.mode,
+                    task_count_before=task_count_before,
+                )
 
             await asyncio.gather(*[_execute_task(t) for t in ready])
 
@@ -295,11 +543,11 @@ class TeamManager:
         progress_cb: Optional[Callable[[str, str], Any]] = None,
     ) -> TeamRun:
         """
-        Execute a full AI-Team mission with a Shared Task Board, Team Mailbox, and real tools.
+        Execute a collaborative AI-Team mission with Shared Workspace, Peer Consultation,
+        Mandatory Cross-Review, Adaptive Replanning, & Final Integration.
         """
         selected_roles = list(roles) if roles else list(PRESET_TEAMS.get(preset, PRESET_TEAMS["dev"]))
         resolved_mode = mode or auto_mode(preset, selected_roles if roles else [])
-        # Normalize legacy "pipeline" flag into "sequential"
         if resolved_mode == "pipeline":
             resolved_mode = "sequential"
 
@@ -315,7 +563,6 @@ class TeamManager:
         start = time.monotonic()
         results: Dict[str, str] = {}
 
-        # Optional legacy progress bridge
         if progress_cb:
             async def _bridge(ev_type: str, payload: Dict[str, Any]):
                 if ev_type == "agent_update":
@@ -329,7 +576,7 @@ class TeamManager:
         try:
             await board.post_message("user", "lead", task, kind="user")
 
-            # Phase 1: Planning / Task Graph
+            # Phase 1: Leader Strategy & Task Graph
             if resolved_mode == "team" and self.memory is not None and self.skill_manager is not None:
                 board.status = "planning"
                 await board.emit("board_update", {"run_id": board.id, "tasks": [t.to_dict() for t in board.tasks]})
@@ -337,13 +584,11 @@ class TeamManager:
                 roster_desc = ", ".join(
                     f"@{r} ({BUILTIN_ROLES_BY_ID[r].name})" for r in selected_roles if r in BUILTIN_ROLES_BY_ID
                 )
-                # Snapshot the workspace root so Lead doesn't waste tool budget
                 try:
                     from ..tools.filesystem import get_filesystem_tools
                     fs_tools = get_filesystem_tools(self.root_dir)
                     list_dir_tool = next((t for t in fs_tools if t.name == "list_dir"), None)
                     if list_dir_tool:
-                        import asyncio as _asyncio
                         ws_snapshot = await list_dir_tool.handler(path=".")
                         ws_snapshot = str(ws_snapshot)[:600]
                     else:
@@ -355,17 +600,13 @@ class TeamManager:
                     f"User Mission: {task}\n\n"
                     f"Available Team Roster: {roster_desc}\n\n"
                     f"Workspace Snapshot:\n{ws_snapshot}\n\n"
-                    "Plan this mission for the AI-Team by creating tasks on the Shared Task Board.\n\n"
-                    "RULES (follow exactly):\n"
-                    "1. Call `team_create_task` for each task. Example:\n"
-                    "   team_create_task(title='Scaffold HTML structure', description='Create index.html with nav, hero, about, contact sections', assigned_to='coder', depends_on=[])\n"
-                    "2. `depends_on` must contain ONLY exact task IDs like ['T1'] or ['T1','T2'].\n"
-                    "   NEVER put the task title or description in depends_on. NEVER put a role name.\n"
-                    "   Tasks that don't need prior output: depends_on=[]\n"
-                    "   Tasks that need T1's files: depends_on=['T1']\n"
-                    "3. Create 3-5 tasks total. Keep descriptions concrete and actionable.\n"
-                    "4. After creating tasks, post a kickoff via team_send_message(recipient='all', content='...', kind='handoff').\n"
-                    "5. Do NOT ask the user questions. Make sensible decisions and create the tasks NOW."
+                    "Plan this mission for the collaborative AI-Team by creating tasks on the Shared Task Board.\n\n"
+                    "RULES:\n"
+                    "1. Call `team_create_task` for each task with priority (1=high, 2=normal) and `requires_review=true` on build/code deliverables.\n"
+                    "2. `depends_on` must contain ONLY exact task IDs like ['T1'] or ['T1','T2'] (use [] for parallel tasks).\n"
+                    "3. Include review/QA tasks assigned to reviewer/tester/security depending on the build task(s).\n"
+                    "4. Publish strategy/kickoff via `team_publish_note(category='architecture', ...)` and `team_send_message(recipient='all', ...)`.\n"
+                    "5. Do NOT ask the user questions. Create tasks NOW."
                 )
                 await lead_agent.run(lead_prompt)
 
@@ -377,37 +618,39 @@ class TeamManager:
                     sequential=(resolved_mode == "sequential"),
                 )
 
-            # Phase 2: Wave Execution
+            # Phase 2: Adaptive Wave Execution + Peer Dialogue + Review Loops
             board.status = "executing"
             await board.emit("board_update", {"run_id": board.id, "tasks": [t.to_dict() for t in board.tasks]})
             await self._run_wave_loop(board, selected_roles, results)
 
-            # Phase 3: Lead Final Synthesis
+            # Phase 3: Final Integration & Verification
+            unresolved = [t for t in board.tasks if t.status in ("failed", "blocked", "needs_revision", "in_review", "pending")]
             if resolved_mode == "team" and self.memory is not None and self.skill_manager is not None:
-                board.status = "reviewing"
+                board.status = "integrating"
                 lead_agent = self._make_agent(LEAD_ROLE, board, allow_task_creation=False)
                 synth_prompt = (
-                    f"All team tasks for mission '{task}' have finished.\n"
-                    "Call `team_read_board` and `team_read_messages`, then produce a concise, factual final report "
-                    "listing what the team actually built, which files were created/modified, and any test/verification outputs."
+                    f"Integration & Final Verification for mission '{task}'.\n"
+                    "Call `team_read_board`, `team_read_workspace`, and `team_read_messages`, then produce a concise, "
+                    "factual final integration report listing verified deliverables, files created/modified, "
+                    "cross-review verdicts, test outputs, and any remaining blockers or unresolved tasks."
                 )
                 summary = await lead_agent.run(synth_prompt)
-                # Fallback: build summary from task results if Lead returned empty
                 if not summary or summary.strip() in ("", "No output.", f"{LEAD_ROLE.name} completed assigned actions."):
                     completed = [t for t in board.tasks if t.status == "completed"]
-                    if completed:
-                        lines = [f"Mission: {task}\n"]
-                        for t in completed:
-                            lines.append(f"✓ [{t.id}] {t.title} (@{t.assigned_to})")
-                            if t.result:
-                                lines.append(f"  → {t.result[:300]}")
-                        if board.files_touched:
-                            lines.append("\nFiles created/modified:")
-                            for f in board.files_touched:
-                                lines.append(f"  • {f['path']} ({f['action']} by @{f['by']})")
-                        summary = "\n".join(lines)
-                    else:
-                        summary = f"Mission '{task}' completed. {len(board.tasks)} tasks processed."
+                    lines = [f"Mission: {task}\n"]
+                    for t in completed:
+                        lines.append(f"✓ [{t.id}] {t.title} (@{t.assigned_to})")
+                        if t.result:
+                            lines.append(f"  → {t.result[:300]}")
+                    if unresolved:
+                        lines.append("\nUnresolved / Blocked Tasks:")
+                        for t in unresolved:
+                            lines.append(f"✗ [{t.id}] ({t.status}) {t.title} (@{t.assigned_to}): {t.result[:220]}")
+                    if board.files_touched:
+                        lines.append("\nFiles created/modified:")
+                        for f in board.files_touched:
+                            lines.append(f"  • {f['path']} ({f['action']} by @{f['by']})")
+                    summary = "\n".join(lines) if len(lines) > 1 else f"Mission '{task}' processed {len(board.tasks)} tasks."
                 board.summary = summary
                 await board.post_message("lead", "all", summary, kind="status")
             else:
@@ -416,7 +659,15 @@ class TeamManager:
                     for r, txt in results.items()
                 )
 
-            board.status = "completed"
+            hard_failures = [t for t in board.tasks if t.status in ("failed", "blocked", "needs_revision")]
+            completed_tasks = [t for t in board.tasks if t.status == "completed"]
+            if hard_failures and not completed_tasks:
+                board.status = "failed"
+            elif hard_failures:
+                board.status = "completed_with_issues"
+            else:
+                board.status = "completed"
+
             board.done = True
             board.total_elapsed = round(time.monotonic() - start, 1)
             await board.emit("run_done", {"run": board.to_dict()})
@@ -437,7 +688,7 @@ class TeamManager:
             board.done = True
             board.total_elapsed = round(time.monotonic() - start, 1)
             for t in board.tasks:
-                if t.status in ("pending", "in_progress"):
+                if t.status in ("pending", "in_progress", "in_review", "needs_revision"):
                     await board.update_task(t.id, status="blocked", result="Cancelled by user")
             await board.post_message("lead", "all", "Team mission cancelled by user.", kind="status")
             await board.emit("run_done", {"run": board.to_dict()})
@@ -482,12 +733,13 @@ class TeamManager:
                 assigned_to=target_role,
                 depends_on=[],
                 created_by="user",
+                priority=1,
             )
         elif self.memory is not None and self.skill_manager is not None:
             lead_agent = self._make_agent(LEAD_ROLE, board, allow_task_creation=True)
             await lead_agent.run(
                 f"User follow-up request: {text}\n\n"
-                "Inspect `team_read_board` and create follow-up task(s) via `team_create_task` assigned to the right teammate(s)."
+                "Inspect `team_read_board` and `team_read_workspace`, then create follow-up task(s) via `team_create_task`."
             )
             if not board.get_ready_tasks():
                 fallback_role = "coder" if "coder" in board.roles else board.roles[0]
@@ -497,6 +749,7 @@ class TeamManager:
                     assigned_to=fallback_role,
                     depends_on=[],
                     created_by="user",
+                    priority=1,
                 )
         else:
             fallback_role = "coder" if "coder" in board.roles else board.roles[0]
@@ -506,12 +759,14 @@ class TeamManager:
                 assigned_to=fallback_role,
                 depends_on=[],
                 created_by="user",
+                priority=1,
             )
 
         results: Dict[str, str] = {}
         start = time.monotonic()
         await self._run_wave_loop(board, board.roles, results)
-        board.status = "completed"
+        hard_failures = [t for t in board.tasks if t.status in ("failed", "blocked", "needs_revision")]
+        board.status = "completed_with_issues" if hard_failures else "completed"
         board.done = True
         board.total_elapsed = round(time.monotonic() - board._start_mono, 1)
         summary = "\n\n".join(results.values()) or "Follow-up completed."

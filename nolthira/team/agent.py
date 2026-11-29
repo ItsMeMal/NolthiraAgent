@@ -1,17 +1,17 @@
 """
 nolthira/team/agent.py
-TeamAgent — an autonomous tool-using NolthiraAgent specialist in an AI-Team.
+TeamAgent — an autonomous collaborative NolthiraAgent specialist in an AI-Team.
 
 Each TeamAgent runs a real ReAct loop via NolthiraAgent with:
-  - Role persona & system prompt
+  - Role persona & collaborative team operating protocol
   - Role-scoped real tools (filesystem, terminal, web, memory, skills, MCP)
-  - Shared Team Board & Mailbox tools (team_read_board, team_send_message, team_update_task, team_request_fix)
-  - Live callbacks streaming thoughts and tool calls to TeamBoard (Web Dashboard + Terminal TUI)
+  - Active Shared Workspace & Peer Dialogue tools (team_read_workspace, team_publish_note,
+    team_ask_teammate, team_send_message, team_submit_review, team_request_fix)
+  - Live telemetry streamed to TeamBoard (Web Dashboard + Terminal TUI)
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 import asyncio
 import logging
@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 from ..core.agent import NolthiraAgent
 from ..config import config
 from .board import TeamBoard
-from .team_tools import build_team_agent_registry
+from .team_tools import PeerConsultFn, build_team_agent_registry
 
 logger = logging.getLogger(__name__)
 
@@ -44,36 +44,94 @@ LEAD_ROLE = AgentRole(
     id="lead",
     name="Team Lead",
     emoji="🧭",
-    description="Coordinates the AI-Team, plans shared board tasks, and synthesizes verified work",
+    description="Plans strategy, coordinates teammates, adapts plans from findings, & verifies integration",
     toolsets=["filesystem", "web", "memory", "skills"],
     read_only_fs=True,
     max_steps=12,
     system_prompt=(
-        "You are the Team Lead orchestrating an autonomous AI-Team working in a real workspace. "
-        "ALWAYS call `list_skills` first to discover available skills, then `read_skill` on any relevant skill before planning. "
-        "Break the user's goal into clear concrete tasks on the Shared Task Board using `team_create_task`, "
-        "coordinate teammates with `team_send_message`, and synthesize verified outcomes."
+        "You are the Team Leader orchestrating a collaborative multi-agent AI-Team in a real workspace. "
+        "Call `list_skills` / `read_skill` when useful, inspect the workspace and Shared Workspace notes, "
+        "break the goal into prioritized tasks with clear dependencies (`team_create_task`), reassign or replan "
+        "when teammates uncover blockers or architectural issues (`team_reassign_task`, `team_create_task`), "
+        "ensure mandatory cross-review before completion, and synthesize final verified integration results."
     ),
 )
 
 
 # ------------------------------------------------------------------
-# Built-in roles
+# Built-in collaborative specialist roles
 # ------------------------------------------------------------------
 
 BUILTIN_ROLES: List[AgentRole] = [
     AgentRole(
+        id="researcher",
+        name="Researcher",
+        emoji="🔬",
+        description="Investigates requirements, architecture constraints, & risks in Shared Workspace",
+        toolsets=["filesystem", "web", "skills", "memory"],
+        read_only_fs=True,
+        max_steps=12,
+        system_prompt=(
+            "You are the Researcher / Product Analyst in a collaborative AI-Team. "
+            "Investigate existing code, dependencies, requirements, and technical pitfalls using read/search tools. "
+            "Publish structured findings via `team_publish_note(category='finding'|'architecture', ...)` so teammates build on verified facts. "
+            "If you uncover an architectural flaw or blocker that changes strategy, set `signal='replan'`."
+        ),
+    ),
+    AgentRole(
         id="planner",
         name="Planner",
         emoji="🗺️",
-        description="Inspects workspace & breaks down complex tasks into actionable architecture",
+        description="Inspects workspace & designs actionable architecture & interfaces",
         toolsets=["filesystem", "web", "skills", "memory"],
         read_only_fs=True,
         max_steps=10,
         system_prompt=(
-            "You are the Planner agent in a collaborative AI-Team. "
-            "FIRST call `list_skills` to discover relevant skills, then `read_skill` on the most relevant one to get best practices and patterns. "
-            "Then inspect the workspace with `list_dir`/`read_file` and produce a crisp, concrete architecture and file plan so teammates can build immediately."
+            "You are the Planner / Architect agent in a collaborative AI-Team. "
+            "Read Shared Workspace notes (`team_read_workspace`) first, call `list_skills`/`read_skill` for best practices, "
+            "and inspect the workspace with `list_dir`/`read_file`. Publish a concrete architecture & file contract note via `team_publish_note(category='architecture', ...)`."
+        ),
+    ),
+    AgentRole(
+        id="designer",
+        name="UI/UX Designer",
+        emoji="🎨",
+        description="Designs user flows, visual tokens, component hierarchy, & UX specs",
+        toolsets=["filesystem", "web", "skills"],
+        read_only_fs=True,
+        max_steps=10,
+        system_prompt=(
+            "You are the UI/UX Designer agent in a collaborative AI-Team. "
+            "Check `team_read_workspace` for researcher/planner notes and apply relevant UI skills via `list_skills`/`read_skill`. "
+            "Publish concrete UX flows, layout structure, design tokens, and interaction states via `team_publish_note(category='spec', ...)` so Frontend implements them accurately."
+        ),
+    ),
+    AgentRole(
+        id="backend",
+        name="Backend Developer",
+        emoji="🗄️",
+        description="Builds APIs, databases, business logic, & server validation",
+        toolsets=["filesystem", "terminal", "web", "skills"],
+        read_only_fs=False,
+        max_steps=18,
+        system_prompt=(
+            "You are the Backend Developer in a collaborative AI-Team. "
+            "Read `team_read_workspace` and messages before coding; consult `@researcher` or `@frontend` via `team_ask_teammate` if API contracts need alignment. "
+            "Write real backend modules/endpoints/schemas, publish implemented API contracts via `team_publish_note(category='spec', ...)`, and verify with `run_command`."
+        ),
+    ),
+    AgentRole(
+        id="frontend",
+        name="Frontend Developer",
+        emoji="🖥️",
+        description="Builds user interfaces, components, & client-API integration",
+        toolsets=["filesystem", "terminal", "web", "skills"],
+        read_only_fs=False,
+        max_steps=18,
+        system_prompt=(
+            "You are the Frontend Developer in a collaborative AI-Team. "
+            "Read `team_read_workspace` for UX specs and backend API contracts; ask `@backend` or `@designer` via `team_ask_teammate` whenever details are ambiguous. "
+            "Implement real UI components wired cleanly to backend APIs and verify builds/types with `run_command`."
         ),
     ),
     AgentRole(
@@ -86,39 +144,37 @@ BUILTIN_ROLES: List[AgentRole] = [
         max_steps=18,
         system_prompt=(
             "You are the Code Writer agent in a collaborative AI-Team. "
-            "FIRST call `list_skills` to find relevant skills, then `read_skill` on the best matching skill to get patterns, boilerplate, and best practices. "
-            "Then implement clean, production-ready code directly in the workspace using `write_file` and `patch_file`. "
-            "Run build/lint checks via `run_command` to validate your output."
+            "FIRST check `team_read_workspace` & `team_read_messages` for specs, critiques, or researcher findings. "
+            "Call `list_skills`/`read_skill` when relevant, implement clean production-ready code using `write_file`/`patch_file`, "
+            "consult teammates via `team_ask_teammate` when needed, and run build/lint checks via `run_command`."
         ),
     ),
     AgentRole(
         id="reviewer",
         name="Code Reviewer",
         emoji="🔍",
-        description="Inspects actual workspace files for bugs, security, and craft",
+        description="Performs mandatory cross-review of real files & triggers revision loops",
         toolsets=["filesystem", "terminal", "skills"],
         read_only_fs=True,
-        max_steps=10,
+        max_steps=12,
         system_prompt=(
             "You are the Code Reviewer agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on any relevant review/security skill first, then "
-            "read the actual workspace files with `read_file`/`list_dir` (never guess). "
-            "Check for bugs, edge cases, and quality issues. If a real bug needs fixing, call `team_request_fix`."
+            "Read `team_read_workspace` and actual workspace files with `read_file`/`list_dir` (never guess). "
+            "Verify correctness, integration consistency, and edge cases. You MUST submit your verdict using `team_submit_review(task_id=..., verdict='approved'|'changes_requested', feedback=...)` — never rubber-stamp broken or incomplete code."
         ),
     ),
     AgentRole(
         id="tester",
         name="QA Tester",
         emoji="🧪",
-        description="Writes & executes real tests and verifies runtime behavior",
+        description="Writes & runs real tests, verifies runtime behavior, & blocks regressions",
         toolsets=["filesystem", "terminal", "skills"],
         read_only_fs=False,
         max_steps=14,
         system_prompt=(
             "You are the QA Tester agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on any relevant testing skill to get testing patterns. "
-            "Then read the created files, write or run real tests using `write_file` and `run_command`, "
-            "and report exact command outputs. If tests fail, call `team_request_fix` assigned to `coder`."
+            "Read Shared Workspace specs and created files, write or execute real tests via `write_file` and `run_command`, "
+            "and report exact command outputs. If tests fail or deliverables are incomplete, call `team_submit_review(..., verdict='changes_requested', ...)` or `team_request_fix`; if verified, call `team_submit_review(..., verdict='approved', ...)`."
         ),
     ),
     AgentRole(
@@ -131,8 +187,7 @@ BUILTIN_ROLES: List[AgentRole] = [
         max_steps=10,
         system_prompt=(
             "You are the Technical Writer agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on any doc/writing skill first for style and structure guidance. "
-            "Then inspect actual files with `read_file` and write concise, accurate documentation using `write_file`."
+            "Read Shared Workspace notes and inspect actual project files with `read_file`, then write accurate documentation using `write_file`."
         ),
     ),
     AgentRole(
@@ -145,9 +200,7 @@ BUILTIN_ROLES: List[AgentRole] = [
         max_steps=12,
         system_prompt=(
             "You are the Data Analyst agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on relevant analysis skills first. "
-            "Then use `read_file`, `search_files`, `run_command`, and `web_search` to gather real evidence, "
-            "find patterns, and present structured, factual insights."
+            "Use `read_file`, `search_files`, `run_command`, and `web_search` to gather factual evidence and publish insights via `team_publish_note`."
         ),
     ),
     AgentRole(
@@ -160,23 +213,21 @@ BUILTIN_ROLES: List[AgentRole] = [
         max_steps=14,
         system_prompt=(
             "You are the DevOps Engineer agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on relevant DevOps/infra skills first to get config templates and patterns. "
-            "Then inspect the project and create/verify real configs, scripts, Dockerfiles, or CI workflows."
+            "Read Shared Workspace notes, inspect project configs, and build/verify deployment or CI setup cleanly."
         ),
     ),
     AgentRole(
         id="security",
         name="Security Auditor",
         emoji="🛡️",
-        description="Audits actual codebase & configs for vulnerabilities",
+        description="Audits actual codebase & configs for security vulnerabilities",
         toolsets=["filesystem", "terminal", "web", "skills"],
         read_only_fs=True,
         max_steps=12,
         system_prompt=(
             "You are the Security Auditor agent in a collaborative AI-Team. "
-            "Call `list_skills` and `read_skill` on any security/audit skill first for vulnerability checklists and patterns. "
-            "Then inspect actual files with `search_files` and `read_file` for vulnerabilities (OWASP Top 10, injection, secrets, auth). "
-            "Use `team_request_fix` if critical vulnerabilities are found."
+            "Inspect actual files with `search_files` and `read_file` for vulnerabilities (OWASP Top 10, injection, leaked secrets, auth flaws). "
+            "Use `team_submit_review` (`changes_requested` / `approved`) or `team_request_fix` when vulnerabilities exist."
         ),
     ),
 ]
@@ -198,7 +249,7 @@ def _summarize_args(args: Any) -> str:
 
 class TeamAgent:
     """
-    Autonomous specialist agent inside an AI-Team.
+    Autonomous collaborative specialist agent inside an AI-Team.
     When given `memory`, `skill_manager`, `root_dir`, and `board`, runs a full tool-using NolthiraAgent loop.
     """
 
@@ -213,6 +264,8 @@ class TeamAgent:
         parent_registry=None,
         allow_task_creation: bool = False,
         include_persistent_memory: bool = True,
+        peer_consult_fn: Optional[PeerConsultFn] = None,
+        collab_depth: int = 0,
     ) -> None:
         self.role = role
         self.llm = llm_client
@@ -223,6 +276,8 @@ class TeamAgent:
         self.parent_registry = parent_registry
         self.allow_task_creation = allow_task_creation
         self.include_persistent_memory = bool(include_persistent_memory)
+        self.peer_consult_fn = peer_consult_fn if collab_depth < 2 else None
+        self.collab_depth = collab_depth
         self.agent_id = f"{role.id}-{uuid.uuid4().hex[:6]}"
         self.total_runs: int = 0
         self.last_result: Optional[str] = None
@@ -234,6 +289,7 @@ class TeamAgent:
         task_id: Optional[str] = None,
         toolsets_override: Optional[List[str]] = None,
         max_steps_override: Optional[int] = None,
+        update_agent_state: bool = True,
     ) -> str:
         """Execute a task autonomously using real NolthiraAgent tools."""
         self.total_runs += 1
@@ -276,46 +332,63 @@ class TeamAgent:
 
         def on_tool_call(tool_name: str, args: Dict[str, Any]):
             summary = _summarize_args(args)
-            _schedule(board.set_agent_state(
-                role_id,
-                "tool",
-                current_tool=f"{tool_name}({summary[:45]})",
-                increment_tool=True,
-            ))
-            _schedule(board.record_tool_start(
-                agent_id=role_id,
-                role_name=self.role.name,
-                tool_name=tool_name,
-                args_summary=summary,
-            ))
+            if update_agent_state:
+                _schedule(board.set_agent_state(
+                    role_id,
+                    "tool",
+                    current_tool=f"{tool_name}({summary[:45]})",
+                    increment_tool=True,
+                ))
+            if hasattr(board, "record_tool_start"):
+                _schedule(board.record_tool_start(
+                    agent_id=role_id,
+                    role_name=self.role.name,
+                    tool_name=tool_name,
+                    args_summary=summary,
+                ))
 
         def on_tool_result(tool_name: str, result_str: str, elapsed: float):
             is_err = str(result_str).startswith(("Error", "Security Guard"))
-            _schedule(board.record_tool_end(
-                agent_id=role_id,
-                tool_name=tool_name,
-                result_preview=str(result_str),
-                elapsed=elapsed,
-                is_error=is_err,
-            ))
-            _schedule(board.set_agent_state(role_id, "thinking"))
+            if hasattr(board, "record_tool_end"):
+                _schedule(board.record_tool_end(
+                    agent_id=role_id,
+                    tool_name=tool_name,
+                    result_preview=str(result_str),
+                    elapsed=elapsed,
+                    is_error=is_err,
+                ))
+            if task_id and tool_name in ("write_file", "patch_file") and str(result_str).startswith("Successfully"):
+                # Track touched files directly onto the owning TeamTask if possible
+                if hasattr(board, "get_task"):
+                    tk = board.get_task(task_id)
+                    if tk is not None:
+                        for fentry in reversed(getattr(board, "files_touched", [])):
+                            if fentry.get("by") == role_id and fentry.get("path") not in tk.files:
+                                tk.files.append(fentry["path"])
+                                break
+            if update_agent_state:
+                _schedule(board.set_agent_state(role_id, "thinking"))
 
-        scoped_registry = build_team_agent_registry(
-            board=board,
-            agent_id=role_id,
-            root_dir=self.root_dir,
-            toolsets=[
+        reg_kwargs: Dict[str, Any] = {
+            "board": board,
+            "agent_id": role_id,
+            "root_dir": self.root_dir,
+            "toolsets": [
                 name for name in (toolsets_override if toolsets_override is not None else self.role.toolsets)
                 if self.include_persistent_memory or name != "memory"
             ],
-            memory=self.memory,
-            skill_manager=self.skill_manager,
-            parent_registry=self.parent_registry,
-            read_only_fs=self.role.read_only_fs,
-            allow_task_creation=self.allow_task_creation,
-        )
+            "memory": self.memory,
+            "skill_manager": self.skill_manager,
+            "parent_registry": self.parent_registry,
+            "read_only_fs": self.role.read_only_fs,
+            "allow_task_creation": self.allow_task_creation,
+        }
+        if self.peer_consult_fn is not None:
+            reg_kwargs["peer_consult_fn"] = self.peer_consult_fn
 
-        session_id = f"team-{board.id}-{role_id}-{uuid.uuid4().hex[:4]}"
+        scoped_registry = build_team_agent_registry(**reg_kwargs)
+
+        session_id = f"team-{getattr(board, 'id', 'run')}-{role_id}-{uuid.uuid4().hex[:4]}"
         agent = NolthiraAgent(
             llm_client=self.llm,
             memory=self.memory,
@@ -330,23 +403,22 @@ class TeamAgent:
             enable_learning_capture=self.include_persistent_memory,
         )
 
-        # Scope the agent's system prompt cleanly around its role & team context
+        # Scope the agent's system prompt cleanly around collaborative team context
         orig_prompt_fn = agent.build_system_prompt
+        mission_goal = getattr(board, "goal", task)
+        mission_id = getattr(board, "id", "run")
         role_banner = (
             f"# AI-Team Member: {self.role.name} (@{self.role.id})\n"
-            f"Mission ID: {board.id}\n"
-            f"Overall Mission: {board.goal}\n"
+            f"Mission ID: {mission_id}\n"
+            f"Overall Mission: {mission_goal}\n"
             f"Workspace Directory: {self.root_dir}\n\n"
             f"## Your Role\n{self.role.system_prompt}\n\n"
-            "## AI-Team Operating Rules\n"
-            "- **USE YOUR SKILLS FIRST**: Before writing any code or doing complex work, call `list_skills` to see available skills, "
-            "then `read_skill` on the most relevant skill(s) to get patterns, templates, and best practices. "
-            "Skills contain expert knowledge — use them, don't ignore them.\n"
-            "- Act directly in the workspace using your real tools (`list_dir`, `read_file`, `write_file`, `patch_file`, `run_command`, `web_search`, etc.).\n"
-            "- Work decisively in minimal tool steps: do NOT repeatedly scan unrelated folders.\n"
-            "- NEVER ask the user clarifying questions — inspect if needed, make sensible engineering choices, execute with tools, produce concrete deliverables.\n"
-            "- Check `team_read_board` / `team_read_messages` if you need context from teammates.\n"
-            "- Use `team_send_message` to share important handoff notes (files written, endpoints, test findings) with `'all'` or specific teammates.\n"
+            "## Collaborative Team Operating Rules\n"
+            "- **CHECK SHARED WORKSPACE & TEAMMATES FIRST**: Read `team_read_workspace`, `team_read_board`, and `team_read_messages` so you build on teammates' verified findings/decisions instead of working in isolation.\n"
+            "- **USE YOUR SKILLS**: Call `list_skills` / `read_skill` when starting implementation or specialized work.\n"
+            "- **COLLABORATE LIVE**: Use `team_ask_teammate` if you need clarification or help from a peer (e.g. API contract, UX spec, bug reproduction), and `team_publish_note` to record specs, findings, or signal `replan`/`blocker` when discoveries invalidate current plans.\n"
+            "- **CROSS-REVIEW DISCIPLINE**: Reviewers/Testers/Security MUST verify real workspace files/commands and call `team_submit_review(task_id=..., verdict='approved'|'changes_requested', feedback=...)`.\n"
+            "- NEVER ask the end-user clarifying questions mid-run — resolve questions with workspace inspection or teammates via `team_ask_teammate`.\n"
             + (
                 f"- When you finish task `{task_id}`, call `team_update_task(task_id='{task_id}', status='completed', result=...)` with a factual summary.\n"
                 if task_id
@@ -357,15 +429,15 @@ class TeamAgent:
 
         prompt_parts = [f"Assigned Task{f' [{task_id}]' if task_id else ''}:\n{task}"]
         if context:
-            prompt_parts.append(f"Team Context & Recent Messages:\n{context}")
-        # Always remind agent to use skills before diving into implementation
+            prompt_parts.append(f"Active Shared Workspace & Team Context:\n{context}")
         prompt_parts.append(
-            "REMINDER: Start by calling `list_skills` to find relevant skills, "
-            "then `read_skill` on the best match before writing any code or producing output."
+            "REMINDER: Collaborate actively — inspect Shared Workspace / messages, use real tools, "
+            "publish key findings/decisions (`team_publish_note`), and verify outputs before finishing."
         )
         full_prompt = "\n\n".join(prompt_parts)
 
-        await board.set_agent_state(role_id, "thinking", current_task=task[:90])
+        if update_agent_state:
+            await board.set_agent_state(role_id, "thinking", current_task=task[:90])
         try:
             result = await agent.run(full_prompt)
             turn_active = False
@@ -373,7 +445,6 @@ class TeamAgent:
 
             final_text = (result or "").strip()
             if not final_text:
-                # Guarantee a real text summary if the loop ended right after a tool call
                 try:
                     hist = self.memory.get_session_history(session_id)
                     synth_msgs = [
@@ -390,21 +461,45 @@ class TeamAgent:
                 final_text = f"{self.role.name} completed assigned actions."
 
             self.last_result = final_text
-            await board.set_agent_state(role_id, "done", output=final_text)
+            if update_agent_state:
+                await board.set_agent_state(role_id, "done", output=final_text)
             return final_text
         except asyncio.CancelledError:
             turn_active = False
             await _flush_ui_tasks()
-            await board.set_agent_state(role_id, "cancelled")
+            if update_agent_state:
+                await board.set_agent_state(role_id, "cancelled")
             raise
         except Exception as exc:
             turn_active = False
             await _flush_ui_tasks()
             err = f"Error in {self.role.name}: {exc}"
             self.last_result = err
-            await board.set_agent_state(role_id, "error", output=err)
+            if update_agent_state:
+                await board.set_agent_state(role_id, "error", output=err)
             logger.error("[Team:%s] Error: %s", role_id, exc)
             return err
+
+    async def answer_peer_question(self, requester: str, question: str, extra_context: str = "") -> str:
+        """Respond concisely to a live peer consultation from another teammate without disrupting board task ownership."""
+        board = self.board
+        if board and hasattr(board, "set_agent_state"):
+            await board.set_agent_state(self.role.id, "consulting", current_task=f"Assisting @{requester}")
+        prompt = (
+            f"Teammate @{requester} asks you directly:\n{question}\n"
+            + (f"\nAdditional context:\n{extra_context}\n" if extra_context else "")
+            + "\nInspect relevant workspace files or `team_read_workspace` if needed and provide a concise, actionable answer for your teammate."
+        )
+        try:
+            ans = await self.run(
+                task=prompt,
+                max_steps_override=min(6, self.role.max_steps),
+                update_agent_state=False,
+            )
+            return ans
+        finally:
+            if board and hasattr(board, "set_agent_state"):
+                await board.set_agent_state(self.role.id, "waiting", current_task="")
 
     def __repr__(self) -> str:
         return f"<TeamAgent role={self.role.id} runs={self.total_runs}>"

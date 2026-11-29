@@ -64,7 +64,7 @@ def _render_board_panel(
             elapsed = ag.get("elapsed", 0.0)
             activity = ag.get("current_tool") or ag.get("current_task") or ("Coordinating" if rid == "lead" else "Standby")
 
-            if st in ("thinking", "tool"):
+            if st in ("thinking", "tool", "consulting"):
                 st_txt = Text(f"{frame} {st}", style="bold cyan")
             elif st == "done":
                 st_txt = Text("✓ done", style="bold #22c55e")
@@ -103,9 +103,13 @@ def _render_board_panel(
         task_tbl.add_column("owner", width=12)
         task_tbl.add_column("title", ratio=1)
 
-        for t in board.tasks[:8]:
+        for t in board.tasks[:10]:
             if t.status == "completed":
                 icon = Text("✓", style="bold #22c55e")
+            elif t.status == "in_review":
+                icon = Text("◎", style="bold #fbbf24")
+            elif t.status == "needs_revision":
+                icon = Text("↻", style="bold #f97316")
             elif t.status == "in_progress":
                 icon = Text(frame, style="bold cyan")
             elif t.status in ("failed", "blocked"):

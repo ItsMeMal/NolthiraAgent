@@ -19,7 +19,7 @@ HELP_TEXT = """👥 **AI-Team Commands:**
   `/team roles`                              — list all specialist roles
   `/team presets`                            — list squad presets
   `/team run <task>`                         — launch Lead-coordinated AI-Team (`dev` squad)
-  `/team run --preset <name> <task>`         — launch a named squad (`dev`, `fulldev`, `audit`, `review`, `docs`, `analysis`)
+  `/team run --preset <name> <task>`         — launch a named squad (`dev`, `webapp`, `product`, `fulldev`, `audit`, `review`, `docs`, `analysis`)
   `/team run --parallel <task>`              — run specialists simultaneously
   `/team run --roles coder,reviewer <task>`  — run custom specialists
   `/team ask <role> <task>`                  — dispatch a single specialist with tools
