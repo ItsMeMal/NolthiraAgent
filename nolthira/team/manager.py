@@ -249,41 +249,87 @@ class TeamManager:
         board: TeamBoard,
         roles: List[str],
         results: Dict[str, str],
-        max_waves: int = 10,
+        max_waves: Optional[int] = None,
+        max_parallel_tasks: int = 3,
     ) -> None:
-        """Execute ready tasks wave-by-wave until all tasks are resolved."""
-        stall_count = 0
-        for _ in range(max_waves):
+        """Run dependency-ready tasks with bounded concurrency; never bypass a failed prerequisite."""
+        concurrency = max(1, min(int(max_parallel_tasks or 1), 8))
+        semaphore = asyncio.Semaphore(concurrency)
+
+        async def _execute_task(task: TeamTask) -> None:
+            async with semaphore:
+                target_role_id = task.assigned_to
+                role = BUILTIN_ROLES_BY_ID.get(target_role_id)
+                if role is None:
+                    await board.update_task(
+                        task.id,
+                        status="failed",
+                        result=f"Unknown assignee role: {target_role_id}",
+                    )
+                    return
+
+                await board.update_task(task.id, status="in_progress")
+                context = self._format_context_for_task(board, task)
+                agent = self._make_agent(
+                    role,
+                    board,
+                    allow_task_creation=len(board.tasks) < 30,
+                )
+                try:
+                    output = await agent.run(task=task.description, context=context, task_id=task.id)
+                except asyncio.CancelledError:
+                    await board.update_task(
+                        task.id,
+                        status="blocked",
+                        result="Task cancelled before completion.",
+                    )
+                    raise
+                except Exception as exc:
+                    output = f"Error in {role.name}: {type(exc).__name__}: {exc}"
+
+                previous = results.get(target_role_id, "")
+                entry = f"[{task.id}] {task.title}\n{output}"
+                results[target_role_id] = f"{previous}\n\n{entry}".strip() if previous else entry
+
+                current = next((item for item in board.tasks if item.id == task.id), None)
+                if current and current.status == "in_progress":
+                    failed = str(output).lstrip().startswith("Error in ")
+                    await board.update_task(
+                        task.id,
+                        status="failed" if failed else "completed",
+                        result=str(output)[:1200],
+                    )
+
+        while board.has_open_tasks():
+            await board.block_unrunnable_tasks()
             ready = board.get_ready_tasks()
             if not ready:
-                if board.has_open_tasks():
-                    # Deadlock: pending tasks but none ready → unblock by clearing deps on the first pending task
-                    unblocked = await board.unblock_stalled_tasks()
-                    if unblocked:
-                        stall_count += 1
-                        if stall_count <= 3:
-                            continue  # retry with cleared deps
+                # Remaining pending tasks form a stalled or invalid dependency graph.
+                # Keep the dependency edges for diagnostics; never run them speculatively.
+                await board.block_unrunnable_tasks(stalled=True)
                 break
 
-            stall_count = 0  # reset on successful wave
+            # A wave is intentionally bounded; remaining ready tasks are picked up
+            # by the next iteration after this batch settles.
+            wave = ready[:concurrency]
+            outcomes = await asyncio.gather(
+                *(_execute_task(task) for task in wave),
+                return_exceptions=True,
+            )
+            for task, outcome in zip(wave, outcomes):
+                if isinstance(outcome, BaseException):
+                    if isinstance(outcome, asyncio.CancelledError):
+                        raise outcome
+                    current = next((item for item in board.tasks if item.id == task.id), None)
+                    if current and current.status == "in_progress":
+                        await board.update_task(
+                            task.id,
+                            status="failed",
+                            result=f"Task executor crashed: {type(outcome).__name__}: {outcome}",
+                        )
 
-            async def _execute_task(t: TeamTask):
-                target_role_id = t.assigned_to if t.assigned_to in BUILTIN_ROLES_BY_ID else (roles[0] if roles else "coder")
-                role = BUILTIN_ROLES_BY_ID.get(target_role_id, BUILTIN_ROLES[1])
-                await board.update_task(t.id, status="in_progress")
-                ctx = self._format_context_for_task(board, t)
-                # Allow reviewer/tester/coder to report bugs or follow-ups, capped against runaway creation
-                can_create = len(board.tasks) < 14
-                agent = self._make_agent(role, board, allow_task_creation=can_create)
-                out = await agent.run(task=t.description, context=ctx, task_id=t.id)
-                results[target_role_id] = out
-                # Ensure task status transitions out of in_progress even if model didn't call team_update_task
-                current_status = next((tk.status for tk in board.tasks if tk.id == t.id), "in_progress")
-                if current_status == "in_progress":
-                    final_status = "failed" if out.startswith("Error in ") else "completed"
-                    await board.update_task(t.id, status=final_status, result=out[:1200])
-
-            await asyncio.gather(*[_execute_task(t) for t in ready])
+            # Mark dependents of failed tasks as blocked before scheduling another wave.
+            await board.block_unrunnable_tasks()
 
     async def run_team(
         self,
@@ -382,41 +428,54 @@ class TeamManager:
             await board.emit("board_update", {"run_id": board.id, "tasks": [t.to_dict() for t in board.tasks]})
             await self._run_wave_loop(board, selected_roles, results)
 
-            # Phase 3: Lead Final Synthesis
-            if resolved_mode == "team" and self.memory is not None and self.skill_manager is not None:
+            # Phase 3: Synthesize only after verifying the task graph actually completed.
+            completed = [item for item in board.tasks if item.status == "completed"]
+            incomplete = [
+                item for item in board.tasks
+                if item.status != "completed"
+            ]
+            all_complete = bool(board.tasks) and not incomplete
+
+            if all_complete and resolved_mode == "team" and self.memory is not None and self.skill_manager is not None:
                 board.status = "reviewing"
                 lead_agent = self._make_agent(LEAD_ROLE, board, allow_task_creation=False)
                 synth_prompt = (
-                    f"All team tasks for mission '{task}' have finished.\n"
+                    f"Every task for mission '{task}' is marked completed.\n"
                     "Call `team_read_board` and `team_read_messages`, then produce a concise, factual final report "
-                    "listing what the team actually built, which files were created/modified, and any test/verification outputs."
+                    "listing actual deliverables, files created/modified, and verification outputs. "
+                    "Do not add unverified claims."
                 )
                 summary = await lead_agent.run(synth_prompt)
-                # Fallback: build summary from task results if Lead returned empty
                 if not summary or summary.strip() in ("", "No output.", f"{LEAD_ROLE.name} completed assigned actions."):
-                    completed = [t for t in board.tasks if t.status == "completed"]
-                    if completed:
-                        lines = [f"Mission: {task}\n"]
-                        for t in completed:
-                            lines.append(f"✓ [{t.id}] {t.title} (@{t.assigned_to})")
-                            if t.result:
-                                lines.append(f"  → {t.result[:300]}")
-                        if board.files_touched:
-                            lines.append("\nFiles created/modified:")
-                            for f in board.files_touched:
-                                lines.append(f"  • {f['path']} ({f['action']} by @{f['by']})")
-                        summary = "\n".join(lines)
-                    else:
-                        summary = f"Mission '{task}' completed. {len(board.tasks)} tasks processed."
+                    summary = "\n".join(
+                        [f"Mission: {task}", ""] +
+                        [
+                            f"✓ [{item.id}] {item.title} (@{item.assigned_to})"
+                            + (f"\n  → {item.result[:300]}" if item.result else "")
+                            for item in completed
+                        ]
+                    )
                 board.summary = summary
                 await board.post_message("lead", "all", summary, kind="status")
             else:
-                board.summary = "\n\n".join(
-                    f"### {BUILTIN_ROLES_BY_ID[r].name if r in BUILTIN_ROLES_BY_ID else r}\n{txt}"
-                    for r, txt in results.items()
-                )
+                lines = [f"Mission: {task}", f"Task results: {len(completed)}/{len(board.tasks)} completed"]
+                for item in board.tasks:
+                    marker = "✓" if item.status == "completed" else ("✗" if item.status in {"failed", "blocked"} else "○")
+                    lines.append(f"{marker} [{item.id}] {item.title} (@{item.assigned_to}) — {item.status}")
+                    if item.result:
+                        lines.append(f"  {item.result[:260]}")
+                if board.files_touched:
+                    lines.append("\nFiles created/modified:")
+                    lines.extend(f"  • {item['path']} ({item['action']} by @{item['by']})" for item in board.files_touched)
+                board.summary = "\n".join(lines)
+                if incomplete:
+                    board.error = "Incomplete AI-Team tasks: " + ", ".join(
+                        f"{item.id} ({item.status})" for item in incomplete
+                    )
 
-            board.status = "completed"
+            board.status = "completed" if all_complete else (
+                "blocked" if incomplete and all(item.status == "blocked" for item in incomplete) else "failed"
+            )
             board.done = True
             board.total_elapsed = round(time.monotonic() - start, 1)
             await board.emit("run_done", {"run": board.to_dict()})
@@ -427,6 +486,7 @@ class TeamManager:
                 roles_used=selected_roles,
                 results=results,
                 elapsed_s=board.total_elapsed,
+                error=board.error,
                 board=board,
             )
             self._last_run = run
