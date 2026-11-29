@@ -230,7 +230,7 @@ def _render_board_panel(
         border_style="#334155",
         padding=(0, 1),
         title="[bold white]MISSION CONTROL[/bold white]",
-        subtitle="[dim]Enter prompt to control the mission · Ctrl+C to cancel[/dim]",
+        subtitle="[dim]Terminal approval requests appear here · Ctrl+C to cancel the mission[/dim]",
     )
 
 
@@ -412,7 +412,7 @@ async def run_team_with_ui(
         console.print()
 
     if board and board.summary:
-        console.rule("[bold #38bdf8]Team Lead Summary[/bold #38bdf8]", style="#334155")
+        console.rule("[bold #38bdf8]AI-Team Run Summary[/bold #38bdf8]", style="#334155")
         console.print(Markdown(board.summary))
         console.print()
     elif run and run.results:
