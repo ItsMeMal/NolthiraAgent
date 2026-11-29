@@ -133,12 +133,12 @@ def get_filesystem_tools(root_dir: Path):
 
         file_path = _resolve_workspace_path(root_dir, path)
         workspace_root = root_dir.resolve()
+        if file_path.parent != workspace_root:
+            return "Security Guard: Environment updates are restricted to dotenv files at the workspace root."
         if not _is_workspace_path(file_path, root_dir):
             return f"Security Guard: Updating environment path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Updating environment path '{path}' is blocked."
-        if file_path.parent != workspace_root:
-            return "Security Guard: Environment updates are restricted to dotenv files at the workspace root."
         if file_path.name == ".env.example" or not re.fullmatch(r"\.env(?:\.[A-Za-z0-9_-]+)*", file_path.name):
             return "Security Guard: update_env only supports root-level .env files (not .env.example)."
 
