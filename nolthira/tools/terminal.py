@@ -101,7 +101,7 @@ def _workspace_child_environment(root_dir: Path) -> Dict[str, str]:
     return merged
 
 
-def get_terminal_tools(root_dir: Path):
+def get_terminal_tools(root_dir: Path, permission_manager=None):
     process_manager = ProcessManager(config.NOLTHIRA_HOME / "processes")
 
     async def run_command(
@@ -123,6 +123,16 @@ def get_terminal_tools(root_dir: Path):
         risk_level, reason = SecurityGuard.assess_command_risk(command)
         if risk_level == RiskLevel.DANGEROUS:
             return f"Blocked by Security Guard: Command '{command}' is classified as DANGEROUS ({reason}). Execution prevented for system safety."
+
+        if permission_manager is not None:
+            try:
+                allowed = await permission_manager.authorize(command, risk_level, reason)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                return f"Terminal permission check failed closed: {type(exc).__name__}: {exc}"
+            if not allowed:
+                return "Terminal command denied by the active permission policy. Do not retry the same command without an explicit approval change."
 
         eff_cmd, cfg_err = build_sandboxed_command(command, root_dir, backend=backend or None)
         if cfg_err:
