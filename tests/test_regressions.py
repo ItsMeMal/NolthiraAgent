@@ -113,6 +113,18 @@ class GatewayRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(WhatsAppGateway.verify_meta_signature(secret, body, f"sha256={digest}"))
         self.assertFalse(WhatsAppGateway.verify_meta_signature(secret, body, "sha256=invalid"))
 
+    def test_meta_webhook_verification_requires_matching_trimmed_token(self):
+        with patch.dict(os.environ, {"WHATSAPP_VERIFY_TOKEN": "  verify-me \n"}, clear=True):
+            gateway = self._whatsapp()
+
+            self.assertEqual(gateway.verify_token, "verify-me")
+            self.assertTrue(gateway._is_valid_webhook_verification("subscribe", "verify-me"))
+            self.assertFalse(gateway._is_valid_webhook_verification("subscribe", "wrong-token"))
+            self.assertFalse(gateway._is_valid_webhook_verification("not-subscribe", "verify-me"))
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(self._whatsapp()._is_valid_webhook_verification("subscribe", "verify-me"))
+
     def test_slack_api_errors_are_not_treated_as_empty_success(self):
         message = parse_slack_api_response(
             {"ok": False, "error": "missing_scope"},
