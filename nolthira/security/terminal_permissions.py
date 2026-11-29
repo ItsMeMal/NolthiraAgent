@@ -45,6 +45,13 @@ class TerminalPermissionManager:
         """Enable interactive approvals only while a terminal input UI owns the prompt."""
         self.interactive = bool(active)
         self._on_change = on_change if active else None
+        if not active:
+            pending = ([self._current] if self._current is not None else []) + list(self._waiting)
+            self._current = None
+            self._waiting.clear()
+            for request in pending:
+                if request is not None and not request.future.done():
+                    request.future.set_result(False)
         self._notify()
 
     def set_session_policy(self, policy: Optional[str]) -> None:
@@ -120,15 +127,16 @@ class TerminalPermissionManager:
 
         if not request.future.done():
             request.future.set_result(allowed)
-        self._current = self._waiting.popleft() if self._waiting else None
 
         if session_choice:
-            # Apply the selected session policy to already queued invocations too.
+            # Apply the selected session policy to every request that was already queued.
+            self._current = None
             while self._waiting:
                 queued = self._waiting.popleft()
                 if not queued.future.done():
                     queued.future.set_result(allowed)
-            self._current = None
+        else:
+            self._current = self._waiting.popleft() if self._waiting else None
 
         self._notify()
         return True
