@@ -425,5 +425,66 @@ class RepeatableProcessReadTests(unittest.IsolatedAsyncioTestCase):
         ))
 
 
+class AgentQueuedSteeringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prompt_entered_during_tool_is_injected_after_tool_result(self):
+        tool_started = asyncio.Event()
+        release_tool = asyncio.Event()
+
+        class BlockingRegistry(FakeRegistry):
+            async def execute_tool(self, name, arguments):
+                self.calls.append((name, arguments))
+                tool_started.set()
+                await release_tool.wait()
+                return "Tool completed: package metadata inspected."
+
+        llm = ScriptedLLM([
+            tool_call(call_id="blocking-call", value="inspect"),
+            {"role": "assistant", "content": "Follow-up processed and acknowledged."},
+        ])
+        memory = FakeMemory()
+        registry = BlockingRegistry()
+        agent = NolthiraAgent(
+            llm_client=llm,
+            memory=memory,
+            skill_manager=FakeSkills(),
+            registry=registry,
+            soul_path=Path(tempfile.gettempdir()) / "nolthira-queued-input-test.md",
+            max_steps=6,
+            mode="auto",
+        )
+        input_queue = asyncio.Queue(maxsize=4)
+        queue_sizes = []
+
+        run_task = asyncio.create_task(agent.run(
+            "Inspect the project and report its current state.",
+            input_queue=input_queue,
+            on_input_queue_change=queue_sizes.append,
+        ))
+
+        await asyncio.wait_for(tool_started.wait(), timeout=2)
+        await input_queue.put("Also inspect the generated package lock.")
+        release_tool.set()
+
+        result = await asyncio.wait_for(run_task, timeout=3)
+
+        self.assertEqual(result, "Follow-up processed and acknowledged.")
+        self.assertTrue(any(
+            message.get("role") == "user"
+            and message.get("content") == "Also inspect the generated package lock."
+            for message in llm.calls[1]["messages"]
+        ))
+
+        memory_roles = [message["role"] for message in memory.messages]
+        tool_index = memory_roles.index("tool")
+        followup_index = next(
+            index for index, message in enumerate(memory.messages)
+            if message["role"] == "user"
+            and message["content"] == "Also inspect the generated package lock."
+        )
+        self.assertLess(tool_index, followup_index)
+        self.assertEqual(input_queue.qsize(), 0)
+        self.assertEqual(queue_sizes[-1], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
