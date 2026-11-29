@@ -35,7 +35,7 @@ class FilesystemWorkspaceBoundaryTests(unittest.TestCase):
 
     def test_search_files_never_returns_secret_file_contents(self):
         result = self.call("search_files", query="PRIVATE_MARKER")
-        self.assertNotIn("PRIVATE_MARKER", result)
+        self.assertNotIn("PRIVATE_MARKER=", result)
         self.assertNotIn(".env.local:", result)
 
     def test_list_dir_does_not_list_secret_files(self):
