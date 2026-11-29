@@ -405,6 +405,8 @@ def build_piko_renderable(
     width: int = 100,
     mode_id: str = "auto",
     protocol_override: Optional[str] = None,
+    queued_count: int = 0,
+    busy_hint: str = "",
 ):
     """Build the unified multi-color Pixel Sprite + live telemetry grid for Rich Live."""
     msg_low = (message or "").lower()
@@ -437,6 +439,8 @@ def build_piko_renderable(
         t.append("●", style="bold #38bdf8")
         t.append(f" {spin} {message[:26]} ", style="bold #38bdf8")
         t.append(f"({elapsed:.1f}s)", style="dim")
+        if queued_count > 0:
+            t.append(f" [{queued_count} queued]", style="bold #f59e0b")
         return t
 
     # Render mascot sprite (True-color pixel sprite always renders cleanly inside Rich Live;
@@ -481,10 +485,13 @@ def build_piko_renderable(
     info.append("]\n", style="dim #475569")
 
     info.append(f"◷ {elapsed:4.1f}s", style="bold #38bdf8")
+    if queued_count > 0:
+        info.append(f"  ·  {queued_count} queued", style="bold #f59e0b")
     if proto != "pixel":
         info.append(f" · {proto}", style="dim #a78bfa")
     info.append("  ·  ", style="dim")
-    info.append("Esc / Ctrl+C to interrupt", style="dim #94a3b8")
+    hint_label = busy_hint or "Esc / Ctrl+C to interrupt"
+    info.append(hint_label, style="dim #94a3b8")
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(no_wrap=True)

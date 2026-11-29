@@ -20,6 +20,10 @@ console = Console()
 
 SLASH_COMMANDS = [
     ("/mode", "Switch AI Agent mode: auto, plan, code, ask, turbo (Shift+Tab)", "Mode"),
+    ("/stop", "Interrupt the active agent turn without exiting", "Runtime"),
+    ("/steer", "Inject a steering instruction into active turn (/steer <instruction>)", "Runtime"),
+    ("/redirect", "Interrupt active turn cleanly and redirect (/redirect <prompt>)", "Runtime"),
+    ("/queue", "Inspect or clear queued follow-up prompts (/queue [clear])", "Runtime"),
     ("/models", "Select or search AI models (interactive arrow-key menu)", "Models"),
     ("/model", "Alias for /models", "Models"),
     ("/provider", "Select or switch router / provider (interactive arrow-key menu)", "Provider"),

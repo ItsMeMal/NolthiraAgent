@@ -1,13 +1,17 @@
 ﻿import sys
 import os
 import gc
+import shutil
 import signal
 import asyncio
 import argparse
 from pathlib import Path
 from prompt_toolkit import PromptSession
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.formatted_text import ANSI, merge_formatted_text
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 
 from .config import config
@@ -23,7 +27,7 @@ from .gateways import GatewayManager
 from .security import SecurityGuard
 from .updater import check_for_update, perform_update
 from .tools import create_default_registry
-from .core import LLMClient, NolthiraAgent, get_mode, cycle_mode
+from .core import LLMClient, NolthiraAgent, BusyInputRuntime, get_mode, cycle_mode
 from .ui import (
     render_banner,
     render_memories_table,
@@ -69,6 +73,11 @@ pt_style = Style.from_dict({
     'box-bottom': '#00ffd7 bold',
     'rprompt': '#64748b',
     'rprompt-key': '#38bdf8 bold',
+    'placeholder': '#94a3b8 italic',
+    'busy-sep': '#334155',
+    'busy-queue': '#fbbf24 bold',
+    'hud-ctx': '#38bdf8',
+    'hud-elapsed': '#00ffd7 bold',
     'bottom-toolbar': 'bg:#0f172a #94a3b8',
     'bottom-toolbar.key': '#00ffd7 bold',
     'bottom-toolbar.sep': '#334155',
@@ -95,10 +104,51 @@ def _detect_git_branch(root: Path) -> str:
     return ""
 
 
-def build_prompt_fragments(model_name: str, mode_id: str, workspace_name: str = "", git_branch: str = ""):
-    """Build sleek cyberpunk prompt header fragments with mode, model, workspace, and git pill."""
+def build_busy_placeholder(busy: bool, queue_count: int = 0):
+    """Build inline composer placeholder text for idle vs active busy state."""
+    if busy:
+        q_suffix = f"  ({queue_count} queued)" if queue_count > 0 else ""
+        return [('class:placeholder', f'type to redirect this turn · Tab queues it for after{q_suffix}')]
+    return [('class:placeholder', 'Ask anything, or type / for commands...')]
+
+
+def build_prompt_fragments(
+    model_name: str,
+    mode_id: str,
+    workspace_name: str = "",
+    git_branch: str = "",
+    *,
+    busy: bool = False,
+    busy_ansi: str = "",
+    queue_count: int = 0,
+    queue_preview: list | None = None,
+    term_width: int = 100,
+):
+    """Build sleek cyberpunk prompt header fragments (idle header OR live Piko busy composer)."""
     spec = get_mode(mode_id)
     model_short = model_name.split("/")[-1] if "/" in model_name else model_name
+
+    if busy:
+        rule_w = max(36, min(term_width - 2, 110))
+        rule_line = "─" * rule_w
+        parts = [[('class:busy-sep', f'\n{rule_line}\n')]]
+        if busy_ansi:
+            parts.append(ANSI(busy_ansi))
+            parts.append([('class:busy-sep', '\n')])
+        else:
+            parts.append([
+                ('class:app-name', '  ◈ nolthira'),
+                ('class:dim', ' · '),
+                (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
+                ('class:dim', f' · {model_short} · Working...\n'),
+            ])
+        if queue_count > 0 and queue_preview:
+            first_q = queue_preview[0] if len(queue_preview[0]) <= 56 else queue_preview[0][:53] + "..."
+            more = f" (+{queue_count - 1} more)" if queue_count > 1 else ""
+            parts.append([('class:busy-queue', f'  ↳ Queued ({queue_count}): '), ('class:workspace', f'{first_q}{more}\n')])
+        parts.append([('class:busy-sep', f'{rule_line}\n'), ('class:box-bottom', '╰─❯ ')])
+        return merge_formatted_text(parts)
+
     frags = [
         ('class:box-top', '╭─ '),
         ('class:app-name', '◈ nolthira'),
@@ -121,23 +171,84 @@ def build_prompt_fragments(model_name: str, mode_id: str, workspace_name: str = 
     return frags
 
 
-def build_bottom_toolbar(mode_id: str, provider_name: str, session_id: str):
-    """Build clean single-line bottom HUD bar."""
+def build_bottom_toolbar(
+    mode_id: str,
+    provider_name: str,
+    session_id: str,
+    *,
+    busy: bool = False,
+    model_name: str = "",
+    ctx_summary: dict | None = None,
+    elapsed: float = 0.0,
+    workspace_name: str = "",
+    git_branch: str = "",
+    queue_count: int = 0,
+):
+    """Build single-line bottom HUD bar with Hermes-style busy telemetry + Nolthira mode/ctx."""
     spec = get_mode(mode_id)
-    return [
+    frags = [
         ('class:bottom-toolbar', ' '),
         (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
-        ('class:bottom-toolbar', f' {spec.short_desc} '),
-        ('class:bottom-toolbar.sep', '│ '),
-        ('class:bottom-toolbar.key', 'Shift+Tab'),
-        ('class:bottom-toolbar', ' mode  '),
-        ('class:bottom-toolbar.key', '/'),
-        ('class:bottom-toolbar', ' cmds  '),
-        ('class:bottom-toolbar.key', '/models'),
-        ('class:bottom-toolbar', ' model  '),
-        ('class:bottom-toolbar.sep', '│ '),
-        ('class:bottom-toolbar', f'{provider_name} · #{session_id} '),
     ]
+    if model_name:
+        m_short = model_name.split("/")[-1] if "/" in model_name else model_name
+        frags.extend([
+            ('class:bottom-toolbar', f' {m_short} '),
+        ])
+    else:
+        frags.extend([
+            ('class:bottom-toolbar', f' {spec.short_desc} '),
+        ])
+
+    if ctx_summary:
+        frags.extend([
+            ('class:bottom-toolbar.sep', '· '),
+            ('class:hud-ctx', f"{ctx_summary.get('label', 'ctx --')} {ctx_summary.get('bar', '[░░░░░░░░░░]')} "),
+        ])
+
+    if busy:
+        frags.extend([
+            ('class:bottom-toolbar.sep', '· '),
+            ('class:hud-elapsed', f'◷ {elapsed:.1f}s '),
+        ])
+
+    if workspace_name:
+        loc = f"{workspace_name} ({git_branch})" if git_branch else workspace_name
+        frags.extend([
+            ('class:bottom-toolbar.sep', '· '),
+            ('class:bottom-toolbar', f'{loc} '),
+        ])
+
+    if queue_count > 0:
+        frags.extend([
+            ('class:bottom-toolbar.sep', '· '),
+            ('class:busy-queue', f'{queue_count} queued '),
+        ])
+
+    frags.append(('class:bottom-toolbar.sep', '│ '))
+    if busy:
+        frags.extend([
+            ('class:bottom-toolbar.key', 'enter'),
+            ('class:bottom-toolbar', ' redirect/int · '),
+            ('class:bottom-toolbar.key', 'tab'),
+            ('class:bottom-toolbar', ' queue · '),
+            ('class:bottom-toolbar.key', 'ctrl+s'),
+            ('class:bottom-toolbar', ' steer · '),
+            ('class:bottom-toolbar.key', 'ctrl+c'),
+            ('class:bottom-toolbar', ' stop '),
+        ])
+    else:
+        frags.extend([
+            ('class:bottom-toolbar.key', 'Shift+Tab'),
+            ('class:bottom-toolbar', ' mode  '),
+            ('class:bottom-toolbar.key', '/'),
+            ('class:bottom-toolbar', ' cmds  '),
+            ('class:bottom-toolbar.key', '/models'),
+            ('class:bottom-toolbar', ' model  '),
+            ('class:bottom-toolbar.sep', '│ '),
+            ('class:bottom-toolbar', f'{provider_name} · #{session_id} '),
+        ])
+    return frags
 
 async def main_async():
     if sys.platform == "win32":
@@ -393,6 +504,26 @@ async def main_async():
 
     completer = NolthiraCommandCompleter()
     prompt_kb = KeyBindings()
+    session_holder: list = []
+
+    def _invalidate_app():
+        if session_holder:
+            app = getattr(session_holder[0], "app", None)
+            if app is not None and getattr(app, "is_running", False):
+                try:
+                    app.invalidate()
+                except Exception:
+                    pass
+
+    ui_controller.composer_mode = True
+    ui_controller.on_state_change = _invalidate_app
+
+    runtime = BusyInputRuntime(
+        agent=agent,
+        ui_controller=ui_controller,
+        on_ui_update=_invalidate_app,
+        on_notice=lambda msg: console.print(msg),
+    )
 
     @prompt_kb.add("s-tab")
     def _cycle_mode_hotkey(event):
@@ -407,12 +538,68 @@ async def main_async():
             pass
         event.app.invalidate()
 
+    def _busy_queue_filter() -> bool:
+        if not runtime.is_busy or not session_holder:
+            return False
+        txt = session_holder[0].default_buffer.text.strip()
+        return bool(txt) and not txt.startswith("/")
+
+    def _busy_steer_filter() -> bool:
+        if not runtime.is_busy or not session_holder:
+            return False
+        return bool(session_holder[0].default_buffer.text.strip())
+
+    def _busy_esc_filter() -> bool:
+        if not runtime.is_busy or not session_holder:
+            return False
+        return not bool(session_holder[0].default_buffer.complete_state)
+
+    def _idle_clear_filter() -> bool:
+        if runtime.is_busy or not session_holder:
+            return False
+        return bool(session_holder[0].default_buffer.text)
+
+    @prompt_kb.add("tab", filter=Condition(_busy_queue_filter))
+    def _queue_on_tab(event):
+        buf = event.current_buffer
+        queued_text = buf.text.strip()
+        if queued_text:
+            buf.reset()
+            runtime.enqueue(queued_text)
+        event.app.invalidate()
+
+    @prompt_kb.add("c-s", filter=Condition(_busy_steer_filter))
+    @prompt_kb.add("escape", "enter", filter=Condition(_busy_steer_filter))
+    def _steer_hotkey(event):
+        buf = event.current_buffer
+        steer_text = buf.text.strip()
+        if steer_text:
+            buf.reset()
+            runtime.steer(steer_text)
+        event.app.invalidate()
+
+    @prompt_kb.add("c-c", filter=Condition(lambda: runtime.is_busy))
+    def _stop_busy_ctrl_c(event):
+        asyncio.create_task(runtime.interrupt(reason="stop"))
+        event.app.invalidate()
+
+    @prompt_kb.add("c-c", filter=Condition(_idle_clear_filter))
+    def _clear_idle_ctrl_c(event):
+        event.current_buffer.reset()
+        event.app.invalidate()
+
+    @prompt_kb.add("escape", filter=Condition(_busy_esc_filter))
+    def _interrupt_busy_esc(event):
+        asyncio.create_task(runtime.interrupt(reason="interrupt"))
+        event.app.invalidate()
+
     session = PromptSession(
         history=InMemoryHistory(),
         completer=completer,
         complete_while_typing=True,
         key_bindings=prompt_kb,
     )
+    session_holder.append(session)
 
     workspace_name = config.ROOT_DIR.name
 
@@ -422,7 +609,31 @@ async def main_async():
             git_branch = _detect_git_branch(config.ROOT_DIR)
             prov_name = ProviderManager.detect_active_provider(config.API_BASE).name.split("(")[0].strip()
 
+            def _term_width() -> int:
+                try:
+                    return shutil.get_terminal_size((100, 30)).columns
+                except Exception:
+                    return 100
+
             def _get_prompt():
+                if runtime.is_busy:
+                    w = _term_width()
+                    busy_ansi = ui_controller.render_busy_banner_ansi(
+                        width=w,
+                        queued_count=runtime.queue_count,
+                        busy_hint="enter redirect/int · tab queue · ctrl+s steer · ctrl+c stop",
+                    )
+                    return build_prompt_fragments(
+                        model_name=llm.model,
+                        mode_id=agent.mode,
+                        workspace_name=workspace_name,
+                        git_branch=git_branch,
+                        busy=True,
+                        busy_ansi=busy_ansi,
+                        queue_count=runtime.queue_count,
+                        queue_preview=runtime.queue_snapshot(),
+                        term_width=w,
+                    )
                 return build_prompt_fragments(
                     model_name=llm.model,
                     mode_id=agent.mode,
@@ -430,7 +641,17 @@ async def main_async():
                     git_branch=git_branch,
                 )
 
+            def _get_placeholder():
+                return build_busy_placeholder(runtime.is_busy, runtime.queue_count)
+
             def _get_rprompt():
+                if runtime.is_busy:
+                    return [
+                        ('class:rprompt-key', 'Tab'),
+                        ('class:rprompt', ' queue · '),
+                        ('class:rprompt-key', 'Ctrl+S'),
+                        ('class:rprompt', ' steer '),
+                    ]
                 return [
                     ('class:rprompt-key', 'Shift+Tab'),
                     ('class:rprompt', ' ⇄ mode '),
@@ -441,20 +662,33 @@ async def main_async():
                     mode_id=agent.mode,
                     provider_name=prov_name,
                     session_id=agent.session_id,
+                    busy=runtime.is_busy,
+                    model_name=llm.model,
+                    ctx_summary=ui_controller.context_summary(),
+                    elapsed=ui_controller.turn_elapsed_seconds,
+                    workspace_name=workspace_name,
+                    git_branch=git_branch,
+                    queue_count=runtime.queue_count,
                 )
 
-            user_input = await session.prompt_async(
-                _get_prompt,
-                rprompt=_get_rprompt,
-                bottom_toolbar=_get_toolbar,
-                style=pt_style,
-                is_password=False,
-            )
+            with patch_stdout(raw=True):
+                user_input = await session.prompt_async(
+                    _get_prompt,
+                    placeholder=_get_placeholder,
+                    rprompt=_get_rprompt,
+                    bottom_toolbar=_get_toolbar,
+                    style=pt_style,
+                    is_password=False,
+                )
             text = user_input.strip()
             if not text:
+                if runtime.is_busy:
+                    await runtime.interrupt(reason="interrupt")
                 continue
 
             if text.lower() in ("exit", "quit", "q"):
+                if runtime.is_busy:
+                    await runtime.interrupt(reason="stop")
                 await cron_scheduler.stop_runner()
                 await gateway_manager.stop_gateway("all")
                 await mcp_manager.stop_all()
@@ -477,6 +711,52 @@ async def main_async():
 
             if text.startswith("/"):
                 cmd = text.lower().split()[0]
+                if cmd in ("/stop", "/cancel", "/interrupt"):
+                    if not await runtime.interrupt(reason="stop"):
+                        console.print("  [dim]No active turn running.[/dim]\n")
+                    continue
+                elif cmd == "/steer":
+                    steer_arg = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+                    if not steer_arg:
+                        console.print("  [yellow]Usage: /steer <instruction>[/yellow]\n")
+                    elif not runtime.steer(steer_arg):
+                        console.print("  [dim]Agent is idle — starting prompt directly.[/dim]")
+                        ui_controller.reset_turn_clock()
+                        runtime.start_turn(steer_arg)
+                    continue
+                elif cmd == "/redirect":
+                    red_arg = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+                    if not red_arg:
+                        console.print("  [yellow]Usage: /redirect <new prompt>[/yellow]\n")
+                    else:
+                        ui_controller.reset_turn_clock()
+                        await runtime.redirect(red_arg)
+                    continue
+                elif cmd == "/queue":
+                    q_parts = text.split(maxsplit=1)
+                    q_sub = q_parts[1].strip().lower() if len(q_parts) > 1 else ""
+                    if q_sub == "clear":
+                        removed = runtime.clear_queue()
+                        console.print(f"  [bold #f59e0b]✔ Cleared {removed} queued item(s).[/bold #f59e0b]\n")
+                    else:
+                        q_items = runtime.queue_snapshot()
+                        if not q_items:
+                            console.print("  [dim]Queue is empty. Type while busy and press Tab to queue.[/dim]\n")
+                        else:
+                            console.print(f"\n  [bold #fbbf24]📋 Queued Prompts ({len(q_items)}):[/bold #fbbf24]")
+                            for qi, qtxt in enumerate(q_items, 1):
+                                console.print(f"    [dim]{qi}.[/dim] [white]{qtxt}[/white]")
+                            console.print("  [dim]Tip: /queue clear to empty queue[/dim]\n")
+                    continue
+
+                if runtime.is_busy and cmd in (
+                    "/models", "/model", "/provider", "/providers", "/connect",
+                    "/resume", "/restore", "/setup", "/gateway", "/bot", "/mcp", "/servers", "/team", "/ai-team",
+                    "/new", "/clear", "/cls"
+                ):
+                    console.print("  [yellow]⚠ Agent is busy. Press Esc/Ctrl+C or type /stop before opening menus or resetting session.[/yellow]\n")
+                    continue
+
                 if cmd in ("/mode", "/modes"):
                     args_mode = text.split(maxsplit=1)
                     req_m = args_mode[1].strip() if len(args_mode) > 1 else None
@@ -1069,10 +1349,16 @@ async def main_async():
                         "  Type [bold #00ffd7]/provider[/bold #00ffd7] to connect your API key, or edit [bold].env[/bold].\n"
                     )
 
-            # Smooth ReAct execution with live streaming & Ctrl+C / Esc interrupt
-            await _run_interruptible_agent(agent, text, ui_controller, console)
+            # Background non-blocking ReAct execution so composer stays active (Redirect / Steer / Queue)
+            ui_controller.reset_turn_clock()
+            if runtime.is_busy:
+                await runtime.redirect(text)
+            else:
+                runtime.start_turn(text)
 
         except (KeyboardInterrupt, EOFError):
+            if runtime.is_busy:
+                await runtime.interrupt(reason="stop")
             ui_controller.stop_status()
             await cron_scheduler.stop_runner()
             await gateway_manager.stop_gateway("all")

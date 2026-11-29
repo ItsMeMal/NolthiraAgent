@@ -1,8 +1,9 @@
+import io
 import re
 import sys
 import time
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Callable, Dict, Any, Optional
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
@@ -22,10 +23,19 @@ _CALLING_TOOLS_RE = re.compile(r"^(?:\s*\[calling tools\]\s*)+", re.IGNORECASE)
 class AgentUIController:
     """Coordinates live output, animated Nolthira Mascot thinking/loading indicator, and streaming tokens without stdout collisions."""
 
-    def __init__(self, model_name: str, console_instance: Optional[Console] = None, mode_id: str = "auto"):
+    def __init__(
+        self,
+        model_name: str,
+        console_instance: Optional[Console] = None,
+        mode_id: str = "auto",
+        composer_mode: bool = False,
+        on_state_change: Optional[Callable[[], None]] = None,
+    ):
         self.console = console_instance or console
         self.model_name = model_name
         self.mode_id = mode_id
+        self.composer_mode = composer_mode
+        self.on_state_change = on_state_change
         self.status = None
         self.live: Optional[Live] = None
         self.stream_started = False
@@ -34,48 +44,120 @@ class AgentUIController:
         self._thinking_active = False
         self._timer_task: Optional[asyncio.Task] = None
         self._start_time = 0.0
+        self._turn_start_time = 0.0
+        self._frame_idx = 0
         self._current_message = "Thinking & coordinating..."
         self._prefix_buf = ""
         self._prefix_done = False
+        self._stream_buf = ""
+        self._last_flush_ts = 0.0
         self.token_usage: Dict[str, Any] = {}
+
+    def _notify_ui(self):
+        if self.on_state_change:
+            try:
+                self.on_state_change()
+            except Exception:
+                pass
+
+    @property
+    def elapsed_seconds(self) -> float:
+        if not self._thinking_active or self._start_time <= 0:
+            return 0.0
+        return max(0.0, time.perf_counter() - self._start_time)
+
+    @property
+    def turn_elapsed_seconds(self) -> float:
+        if self._turn_start_time <= 0:
+            return self.elapsed_seconds
+        return max(0.0, time.perf_counter() - self._turn_start_time)
+
+    def reset_turn_clock(self):
+        self._turn_start_time = time.perf_counter()
 
     def on_usage(self, usage: Dict[str, Any]):
         """Receive provider-reported or explicitly estimated token usage."""
         self.token_usage = dict(usage or {})
+        self._notify_ui()
+
+    def context_summary(self) -> Dict[str, Any]:
+        """Return formatted context usage percentage & ASCII bar for bottom footer HUD."""
+        usage = self.token_usage or {}
+        total = int(usage.get("total_tokens", 0) or 0)
+        ctx_win = int(usage.get("context_window", 0) or 0)
+        if ctx_win > 0 and total >= 0:
+            pct = min(100, max(0, round(total / ctx_win * 100)))
+            filled = min(10, max(0, round(pct / 10)))
+            bar = "█" * filled + "░" * (10 - filled)
+            return {"pct": pct, "label": f"ctx {pct}%", "bar": f"[{bar}]", "total": total, "window": ctx_win}
+        if total > 0:
+            return {"pct": None, "label": f"tok {total:,}", "bar": "[░░░░░░░░░░]", "total": total, "window": 0}
+        return {"pct": None, "label": "ctx --", "bar": "[░░░░░░░░░░]", "total": 0, "window": 0}
 
     def update_model(self, new_model_name: str):
         self.model_name = new_model_name
+        self._notify_ui()
 
     def update_mode(self, new_mode_id: str):
         self.mode_id = new_mode_id
+        self._notify_ui()
 
-    def _render_mascot(self, frame_idx: int, elapsed: float):
+    def _render_mascot(self, frame_idx: int, elapsed: float, width: Optional[int] = None, queued_count: int = 0, busy_hint: str = ""):
         return build_nolthira_mascot_renderable(
             frame_idx=frame_idx,
             elapsed=elapsed,
             message=self._current_message,
             model_name=self.model_name,
-            width=getattr(self.console, "width", 100) or 100,
+            width=width or getattr(self.console, "width", 100) or 100,
             mode_id=self.mode_id,
+            queued_count=queued_count,
+            busy_hint=busy_hint,
         )
 
+    def render_busy_banner_ansi(self, width: int = 100, queued_count: int = 0, busy_hint: str = "") -> str:
+        """Render the animated Piko mascot + live telemetry to an ANSI string for prompt_toolkit."""
+        buf = io.StringIO()
+        ansi_console = Console(
+            file=buf,
+            force_terminal=True,
+            color_system="truecolor",
+            width=max(36, width),
+            legacy_windows=False,
+        )
+        ansi_console.print(
+            self._render_mascot(
+                self._frame_idx,
+                self.elapsed_seconds,
+                width=max(36, width),
+                queued_count=queued_count,
+                busy_hint=busy_hint,
+            ),
+            end="",
+        )
+        return buf.getvalue().rstrip("\r\n")
+
     def start_thinking(self, message: str = "Thinking & coordinating..."):
-        """Start the animated Nolthira Mascot with a live ticking elapsed timer."""
+        """Start the animated Nolthira Mascot (via unified composer callback or standalone Rich Live)."""
         self.stop_status()
         self._thinking_active = True
         self._start_time = time.perf_counter()
+        if self._turn_start_time <= 0:
+            self._turn_start_time = self._start_time
         self._current_message = message
 
-        try:
-            self.live = Live(
-                self._render_mascot(0, 0.0),
-                console=self.console,
-                refresh_per_second=12,
-                transient=True,
-            )
-            self.live.start()
-        except Exception:
-            self.live = None
+        if not self.composer_mode:
+            try:
+                self.live = Live(
+                    self._render_mascot(self._frame_idx, 0.0),
+                    console=self.console,
+                    refresh_per_second=12,
+                    transient=True,
+                )
+                self.live.start()
+            except Exception:
+                self.live = None
+        else:
+            self._notify_ui()
 
         try:
             loop = asyncio.get_running_loop()
@@ -84,16 +166,21 @@ class AgentUIController:
             pass
 
     async def _thinking_ticker(self):
-        """Background coroutine that smoothly animates the Nolthira Mascot frames and updates elapsed seconds."""
-        idx = 1
-        while self._thinking_active and self.live:
-            elapsed = time.perf_counter() - self._start_time
-            try:
-                self.live.update(self._render_mascot(idx, elapsed))
-            except Exception:
+        """Background coroutine that smoothly animates Piko frames and updates elapsed seconds."""
+        while self._thinking_active:
+            self._frame_idx += 1
+            if self.composer_mode:
+                self._notify_ui()
+                await asyncio.sleep(0.11)
+            elif self.live:
+                elapsed = time.perf_counter() - self._start_time
+                try:
+                    self.live.update(self._render_mascot(self._frame_idx, elapsed))
+                except Exception:
+                    break
+                await asyncio.sleep(0.09)
+            else:
                 break
-            idx += 1
-            await asyncio.sleep(0.09)
 
     def stop_status(self):
         """Immediately terminate background ticker and transient mascot live view so stdout is completely free."""
@@ -116,6 +203,9 @@ class AgentUIController:
                 pass
             self.status = None
 
+        if self.composer_mode:
+            self._notify_ui()
+
     def _print_assistant_header(self):
         if not self.header_printed:
             from ..core.modes import get_mode
@@ -128,6 +218,13 @@ class AgentUIController:
             )
             self.header_printed = True
 
+    def _flush_stream_buf(self):
+        if self._stream_buf:
+            sys.stdout.write(self._stream_buf)
+            sys.stdout.flush()
+            self._stream_buf = ""
+            self._last_flush_ts = time.perf_counter()
+
     def _emit_stream_chunk(self, chunk: str):
         if not self.stream_started:
             if not chunk.strip():
@@ -136,8 +233,14 @@ class AgentUIController:
             self.stream_started = True
             self.has_content = True
             self._print_assistant_header()
-        sys.stdout.write(chunk)
-        sys.stdout.flush()
+        if self.composer_mode:
+            self._stream_buf += chunk
+            now = time.perf_counter()
+            if "\n" in self._stream_buf or len(self._stream_buf) >= 48 or (now - self._last_flush_ts) >= 0.09:
+                self._flush_stream_buf()
+        else:
+            sys.stdout.write(chunk)
+            sys.stdout.flush()
 
     def _flush_prefix_if_real(self):
         if self._prefix_buf:
@@ -197,6 +300,7 @@ class AgentUIController:
         """Called when agent initiates a tool execution."""
         self.stop_status()
         self._flush_prefix_if_real()
+        self._flush_stream_buf()
         if self.stream_started:
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -224,6 +328,7 @@ class AgentUIController:
         """Conclude the turn, stop all spinners, and ensure clean terminal spacing."""
         self.stop_status()
         self._flush_prefix_if_real()
+        self._flush_stream_buf()
         if self.stream_started:
             sys.stdout.write("\n\n")
             sys.stdout.flush()
@@ -232,6 +337,8 @@ class AgentUIController:
             self.console.print()
         self.has_content = False
         self.header_printed = False
+        self._turn_start_time = 0.0
         if self.token_usage:
             from .tui import render_token_usage
             render_token_usage(self.token_usage)
+        self._notify_ui()

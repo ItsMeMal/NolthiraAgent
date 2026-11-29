@@ -7,6 +7,7 @@ import inspect
 import asyncio
 import datetime
 import time
+from collections import deque
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable
 
@@ -251,8 +252,42 @@ class NolthiraAgent:
         self.on_tool_result = on_tool_result
         self.on_retry = on_retry
 
+        # Live busy-input steering buffer (injected safely at tool/turn boundaries)
+        self._steer_queue: deque[str] = deque()
+
         # Ensure session exists in SQLite
         self.memory.create_session(self.session_id, title=f"Session {self.session_id}")
+
+    def steer(self, instruction: str) -> bool:
+        """Queue a live steering instruction to inject at the next safe tool/turn boundary."""
+        clean = (instruction or "").strip()
+        if not clean:
+            return False
+        self._steer_queue.append(clean)
+        return True
+
+    def clear_steer(self) -> int:
+        """Drop pending steer instructions (e.g., on full redirect/cancel)."""
+        n = len(self._steer_queue)
+        self._steer_queue.clear()
+        return n
+
+    def _pop_steer_messages(self) -> List[str]:
+        items: List[str] = []
+        while self._steer_queue:
+            items.append(self._steer_queue.popleft())
+        return items
+
+    def _inject_pending_steers(self, messages: List[Dict[str, Any]]) -> int:
+        """Persist and append any queued live-steering messages into the active conversation."""
+        steers = self._pop_steer_messages()
+        if not steers:
+            return 0
+        combined = "\n".join(steers) if len(steers) == 1 else "\n".join(f"- {s}" for s in steers)
+        steer_content = f"[Live User Steer]: {combined}"
+        self.memory.save_message(session_id=self.session_id, role="user", content=steer_content)
+        messages.append({"role": "user", "content": steer_content})
+        return len(steers)
 
     def set_mode(self, mode_id: str) -> AgentMode:
         """Switch operating mode cleanly."""
@@ -713,6 +748,9 @@ class NolthiraAgent:
                             "content": "You wrote code blocks in chat instead of saving files. Now call `write_file` to write the actual project files directly into the workspace.",
                         })
                         continue
+                    if self._inject_pending_steers(messages) > 0:
+                        empty_response_retries = 0
+                        continue
                     if not clean_visible_content:
                         empty_response_retries += 1
                         if empty_response_retries <= 1 and step + 1 < effective_max_steps:
@@ -899,6 +937,9 @@ class NolthiraAgent:
                     if tc_id in pending_tc_ids:
                         pending_tc_ids.remove(tc_id)
                     messages.append(tool_msg)
+
+                # Safe tool-boundary checkpoint: inject any live user steer instructions cleanly
+                self._inject_pending_steers(messages)
 
             # Re-check frontend acceptance after the loop too, including step-budget exits.
             # A model-generated synthesis must never bypass the untouched-starter guard.
