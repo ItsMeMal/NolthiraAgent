@@ -571,10 +571,30 @@ class TeamManager:
         results: Dict[str, str] = {}
         start = time.monotonic()
         await self._run_wave_loop(board, board.roles, results)
-        board.status = "completed"
+
+        completed = [item for item in board.tasks if item.status == "completed"]
+        incomplete = [item for item in board.tasks if item.status != "completed"]
+        all_complete = bool(board.tasks) and not incomplete
+        board.status = "completed" if all_complete else (
+            "blocked" if incomplete and all(item.status == "blocked" for item in incomplete) else "failed"
+        )
         board.done = True
         board.total_elapsed = round(time.monotonic() - board._start_mono, 1)
-        summary = "\n\n".join(results.values()) or "Follow-up completed."
+
+        summary_lines = [
+            f"Follow-up: {text}",
+            f"Task results: {len(completed)}/{len(board.tasks)} completed",
+        ]
+        for item in board.tasks:
+            marker = "✓" if item.status == "completed" else ("✗" if item.status in {"failed", "blocked"} else "○")
+            summary_lines.append(f"{marker} [{item.id}] {item.title} (@{item.assigned_to}) — {item.status}")
+            if item.result:
+                summary_lines.append(f"  {item.result[:260]}")
+        summary = "\n".join(summary_lines)
+        if incomplete:
+            board.error = "Incomplete follow-up tasks: " + ", ".join(
+                f"{item.id} ({item.status})" for item in incomplete
+            )
         board.summary = summary
         await board.post_message("lead", "all", summary, kind="status")
         await board.emit("run_done", {"run": board.to_dict()})
@@ -585,6 +605,7 @@ class TeamManager:
             roles_used=board.roles,
             results=results,
             elapsed_s=round(time.monotonic() - start, 1),
+            error=board.error,
             board=board,
         )
         self._last_run = run
