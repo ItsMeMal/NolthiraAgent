@@ -38,6 +38,17 @@ class LocalDashboardSecurityTests(unittest.IsolatedAsyncioTestCase):
             await server.api_read_file(path="external-link/secret.txt")
         self.assertEqual(raised.exception.status_code, 403)
 
+    def test_cors_regex_is_limited_to_loopback_origins(self):
+        import re
+        middleware = next(
+            item for item in server.app.user_middleware
+            if item.cls is server.CORSMiddleware
+        )
+        pattern = re.compile(middleware.kwargs["allow_origin_regex"])
+        self.assertTrue(pattern.fullmatch("http://127.0.0.1:7891"))
+        self.assertTrue(pattern.fullmatch("http://localhost:7891"))
+        self.assertFalse(pattern.fullmatch("https://attacker.example"))
+
     def test_only_loopback_browser_origins_are_accepted(self):
         for origin in (
             "http://localhost:7891",
