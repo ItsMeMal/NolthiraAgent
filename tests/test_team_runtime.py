@@ -35,6 +35,20 @@ class TeamBoardValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(updated)
         self.assertEqual(task.status, "pending")
 
+    async def test_worker_cannot_update_another_task_assigned_to_same_role(self):
+        board = self.make_board()
+        own = await board.create_task("Own", "Own task", "coder")
+        other = await board.create_task("Other", "Other task", "coder")
+        updated = await board.update_task(
+            other.id,
+            status="completed",
+            actor="coder",
+            actor_task_id=own.id,
+        )
+        self.assertIsNone(updated)
+        self.assertEqual(own.status, "pending")
+        self.assertEqual(other.status, "pending")
+
     async def test_failed_prerequisite_blocks_dependent_task(self):
         board = self.make_board()
         first = await board.create_task("Plan", "Plan it", "planner")
@@ -112,6 +126,23 @@ class TerminalPermissionTests(unittest.IsolatedAsyncioTestCase):
         permissions = TerminalPermissionManager()
         permissions.set_session_policy("allow")
         self.assertFalse(await permissions.authorize("format C:", RiskLevel.DANGEROUS, "destructive"))
+
+    async def test_session_choice_resolves_all_already_queued_requests(self):
+        permissions = TerminalPermissionManager(interactive=True)
+        first = asyncio.create_task(permissions.authorize("npm test", RiskLevel.SAFE, "first"))
+        second = asyncio.create_task(permissions.authorize("git status", RiskLevel.SAFE, "second"))
+        await asyncio.sleep(0)
+        self.assertTrue(permissions.resolve("allow_session"))
+        self.assertTrue(await asyncio.wait_for(first, timeout=1))
+        self.assertTrue(await asyncio.wait_for(second, timeout=1))
+        self.assertEqual(permissions.session_policy, "allow")
+
+    async def test_disabling_interactive_ui_denies_pending_requests(self):
+        permissions = TerminalPermissionManager(interactive=True)
+        pending = asyncio.create_task(permissions.authorize("npm test", RiskLevel.SAFE, "pending"))
+        await asyncio.sleep(0)
+        permissions.set_ui_active(False)
+        self.assertFalse(await asyncio.wait_for(pending, timeout=1))
 
 
 if __name__ == "__main__":
