@@ -502,8 +502,13 @@ class NolthiraAgent:
         }
         return [compacted_msg] + recent
 
-    async def run(self, user_prompt: str) -> str:
-        """Run the autonomous ReAct cycle for the given user prompt."""
+    async def run(
+        self,
+        user_prompt: str,
+        input_queue: Optional[asyncio.Queue] = None,
+        on_input_queue_change: Optional[Callable[[int], None]] = None,
+    ) -> str:
+        """Run a ReAct turn and accept queued steering messages between safe tool batches."""
         mode_spec = get_mode(self.mode)
         effective_max_steps = max(self.max_steps, mode_spec.max_steps_floor)
         if mode_spec.max_steps_cap is not None:
@@ -581,6 +586,45 @@ class NolthiraAgent:
                 )
 
         messages: List[Dict[str, Any]] = sanitize_messages([{"role": "system", "content": system_prompt}] + history)
+
+        async def _drain_input_queue() -> int:
+            """Append user steering messages only at valid assistant/tool message boundaries."""
+            if input_queue is None:
+                return 0
+
+            added = 0
+            while True:
+                try:
+                    queued = input_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+
+                text = str(queued or "").strip()
+                if text:
+                    self.memory.save_message(
+                        session_id=self.session_id,
+                        role="user",
+                        content=text,
+                    )
+                    messages.append({"role": "user", "content": text})
+                    added += 1
+                try:
+                    input_queue.task_done()
+                except (AttributeError, ValueError):
+                    pass
+
+            if on_input_queue_change is not None:
+                try:
+                    on_input_queue_change(input_queue.qsize())
+                except Exception:
+                    pass
+            return added
+
+        def _extend_for_steering(step_budget: int, added: int) -> int:
+            # Give each new steering message a few bounded steps without making
+            # an interactive session capable of extending itself indefinitely.
+            return min(effective_max_steps + 12, step_budget + min(12, added * 3))
+
         all_schemas = self.registry.to_openai_schemas()
         if mode_spec.blocked_tools:
             tools_schema = [
@@ -612,7 +656,15 @@ class NolthiraAgent:
 
         # 4. Autonomous ReAct loop
         try:
-            for step in range(effective_max_steps):
+            step = 0
+            step_budget = effective_max_steps
+            while step < step_budget:
+                step += 1
+                queued_at_start = await _drain_input_queue()
+                if queued_at_start:
+                    final_response_text = ""
+                    step_budget = _extend_for_steering(step_budget, queued_at_start)
+
                 try:
                     response_msg = await self._call_llm(
                         messages=messages,
@@ -652,6 +704,15 @@ class NolthiraAgent:
 
                 clean_visible_content = _strip_calling_tools_marker(content)
 
+                # A prompt entered while the model was responding becomes the next
+                # user turn before any final-answer or website-completion decision.
+                if not tool_calls:
+                    queued_after_response = await _drain_input_queue()
+                    if queued_after_response:
+                        final_response_text = ""
+                        step_budget = _extend_for_steering(step_budget, queued_after_response)
+                        continue
+
                 # Content accompanying tool_calls is progress narration, not a completed
                 # assistant turn. Only a text-only assistant response can finish the task.
                 if clean_visible_content and not tool_calls:
@@ -664,7 +725,7 @@ class NolthiraAgent:
                     frontend_issues = _nextjs_frontend_delivery_issues(config.WORKSPACE_DIR)
                     if frontend_issues:
                         issue_text = "\n".join("- " + item for item in frontend_issues)
-                        if website_placeholder_nudges < 2 and step + 1 < effective_max_steps:
+                        if website_placeholder_nudges < 2 and step < step_budget:
                             website_placeholder_nudges += 1
                             final_response_text = ""
                             messages.append({
@@ -715,7 +776,7 @@ class NolthiraAgent:
                         continue
                     if not clean_visible_content:
                         empty_response_retries += 1
-                        if empty_response_retries <= 1 and step + 1 < effective_max_steps:
+                        if empty_response_retries <= 1 and step < step_budget:
                             messages.append({
                                 "role": "user",
                                 "content": (
@@ -899,6 +960,14 @@ class NolthiraAgent:
                     if tc_id in pending_tc_ids:
                         pending_tc_ids.remove(tc_id)
                     messages.append(tool_msg)
+
+                # Inject newly typed prompts only after every tool call from the current
+                # assistant message has a matching tool result. This keeps the message
+                # history valid for OpenAI-compatible tool-calling APIs.
+                queued_after_tools = await _drain_input_queue()
+                if queued_after_tools:
+                    final_response_text = ""
+                    step_budget = _extend_for_steering(step_budget, queued_after_tools)
 
             # Re-check frontend acceptance after the loop too, including step-budget exits.
             # A model-generated synthesis must never bypass the untouched-starter guard.
