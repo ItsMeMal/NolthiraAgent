@@ -34,7 +34,12 @@ def _wrap_file_tracker(tool: Tool, board: TeamBoard, agent_id: str) -> Tool:
         res_str = str(res)
         path = kwargs.get("path", "")
         if path and res_str.startswith("Successfully"):
-            action = "written" if tool.name == "write_file" else "patched"
+            action = {
+                "write_file": "written",
+                "append_file": "appended",
+                "patch_file": "patched",
+                "update_env": "updated environment",
+            }.get(tool.name, "updated")
             await board.record_file(path=path, action=action, agent_id=agent_id)
         return res
 
@@ -50,6 +55,7 @@ def get_team_collaboration_tools(
     board: TeamBoard,
     agent_id: str,
     allow_task_creation: bool = True,
+    active_task_id: Optional[str] = None,
 ) -> List[Tool]:
     """Create shared Task Board and Mailbox tools bound to a specific agent."""
 
@@ -82,6 +88,7 @@ def get_team_collaboration_tools(
             status=norm_status,
             result=result,
             actor=agent_id,
+            actor_task_id=active_task_id,
         )
         if not updated:
             return f"Task '{task_id}' not found."
@@ -291,6 +298,7 @@ def build_team_agent_registry(
         board=board,
         agent_id=agent_id,
         allow_task_creation=allow_task_creation,
+        active_task_id=active_task_id,
     ):
         registry.register(t)
 
