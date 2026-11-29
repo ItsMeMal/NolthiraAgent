@@ -77,7 +77,12 @@ def get_team_collaboration_tools(
         norm_status = (status or "").strip().lower()
         if norm_status not in allowed:
             return f"Invalid status '{status}'. Must be one of: {', '.join(sorted(allowed))}."
-        updated = await board.update_task(task_id=task_id.strip(), status=norm_status, result=result)
+        updated = await board.update_task(
+            task_id=task_id.strip(),
+            status=norm_status,
+            result=result,
+            actor=agent_id,
+        )
         if not updated:
             return f"Task '{task_id}' not found."
         return f"Updated {updated.id} -> {updated.status}"
@@ -256,8 +261,9 @@ def build_team_agent_registry(
             else:
                 registry.register(t)
 
-    if "terminal" in toolsets:
-        for t in get_terminal_tools(root_dir):
+    if "terminal" in toolsets and not read_only_fs:
+        permission_manager = getattr(parent_registry, "terminal_permission_manager", None)
+        for t in get_terminal_tools(root_dir, permission_manager=permission_manager):
             registry.register(t)
 
     if "web" in toolsets:
@@ -272,8 +278,9 @@ def build_team_agent_registry(
         for t in get_skill_tools(skill_manager):
             registry.register(t)
 
-    # Forward active MCP tools from parent registry if available
-    if parent_registry is not None:
+    # MCP tools are powerful and have no reliable read-only metadata.
+    # Forward them only to roles that are explicitly permitted to mutate the workspace.
+    if parent_registry is not None and not read_only_fs:
         for t in parent_registry.get_all():
             if t.name.startswith("mcp_") and registry.get(t.name) is None:
                 registry.register(t)
