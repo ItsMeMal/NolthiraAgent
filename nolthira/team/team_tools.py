@@ -254,6 +254,7 @@ def build_team_agent_registry(
     parent_registry: Optional[ToolRegistry] = None,
     read_only_fs: bool = False,
     allow_task_creation: bool = False,
+    active_task_id: Optional[str] = None,
 ) -> ToolRegistry:
     """Build a complete ToolRegistry for a Team Lead or Specialist Teammate."""
     registry = ToolRegistry()
