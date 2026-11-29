@@ -60,7 +60,62 @@ class TeamBoardValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(first.id, second.result)
 
 
+class TeamRolePermissionTests(unittest.TestCase):
+    def test_read_only_roles_do_not_receive_terminal_or_parent_mcp_tools(self):
+        from pathlib import Path
+        from nolthira.tools.base import Tool, ToolRegistry
+        from nolthira.team.team_tools import build_team_agent_registry
+
+        board = TeamBoard(
+            run_id="readonly-test",
+            goal="audit",
+            preset="audit",
+            mode="parallel",
+            roles=["reviewer"],
+        )
+        parent = ToolRegistry()
+        parent.register(Tool(
+            name="mcp_admin",
+            description="Remote admin action",
+            parameters={"type": "object", "properties": {}},
+            handler=lambda: "should not be exposed",
+        ))
+        registry = build_team_agent_registry(
+            board=board,
+            agent_id="reviewer",
+            root_dir=Path.cwd(),
+            toolsets=["filesystem", "terminal"],
+            parent_registry=parent,
+            read_only_fs=True,
+        )
+        self.assertIsNotNone(registry.get("read_file"))
+        self.assertIsNone(registry.get("write_file"))
+        self.assertIsNone(registry.get("run_command"))
+        self.assertIsNone(registry.get("mcp_admin"))
+
+
 class TeamSchedulerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_error_output_overrides_an_agent_claimed_completed_status(self):
+        board = TeamBoard(
+            run_id="scheduler-error",
+            goal="test mission",
+            preset="dev",
+            mode="team",
+            roles=["coder"],
+        )
+        task = await board.create_task("Build", "fail and self-mark completed", "coder")
+        manager = TeamManager(llm_client=None, root_dir=None)
+
+        class FakeAgent:
+            async def run(self, task, context="", task_id=None):
+                await board.update_task(task_id, status="completed", result="model claimed success")
+                return "Error in Code Writer: actual failure"
+
+        manager._make_agent = lambda *args, **kwargs: FakeAgent()
+        await manager._run_wave_loop(board, ["coder"], {})
+        self.assertEqual(task.status, "failed")
+        self.assertIn("actual failure", task.result)
+
     async def test_failed_task_does_not_run_its_dependents_or_mark_them_complete(self):
         board = TeamBoard(
             run_id="scheduler-test",
