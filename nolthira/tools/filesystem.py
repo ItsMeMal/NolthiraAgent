@@ -18,6 +18,16 @@ def _resolve_workspace_path(root_dir: Path, raw_path: str) -> Path:
     return (root_dir / p).resolve()
 
 
+def _is_workspace_path(file_path: Path, root_dir: Path) -> bool:
+    """Reject traversal and symlink escapes outside the configured workspace."""
+    try:
+        resolved_root = root_dir.resolve()
+        resolved_path = file_path.resolve()
+        return resolved_path == resolved_root or resolved_path.is_relative_to(resolved_root)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _atomic_write_text(file_path: Path, content: str) -> None:
     """Write a complete file through a same-directory temporary file and atomic replace."""
     file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +81,8 @@ def get_filesystem_tools(root_dir: Path):
         start_line = _safe_read_range(start_line, default=1, maximum=10_000_000)
         line_count = _safe_read_range(line_count, default=200, maximum=2000)
         file_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(file_path, root_dir):
+            return f"Security Guard: Access to path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Access to path '{path}' is blocked (system directory restriction)."
         if SecurityGuard.is_secret_path(file_path):
@@ -100,6 +112,8 @@ def get_filesystem_tools(root_dir: Path):
     def write_file(path: str, content: str) -> str:
         """Create or completely overwrite a file."""
         file_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(file_path, root_dir):
+            return f"Security Guard: Writing to path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Writing to path '{path}' is blocked (system directory restriction)."
         if SecurityGuard.is_secret_path(file_path):
@@ -119,6 +133,8 @@ def get_filesystem_tools(root_dir: Path):
 
         file_path = _resolve_workspace_path(root_dir, path)
         workspace_root = root_dir.resolve()
+        if not _is_workspace_path(file_path, root_dir):
+            return f"Security Guard: Updating environment path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Updating environment path '{path}' is blocked."
         if file_path.parent != workspace_root:
@@ -167,6 +183,8 @@ def get_filesystem_tools(root_dir: Path):
     def append_file(path: str, content: str) -> str:
         """Append content to an existing file (or create if missing) for chunked writing of large files."""
         file_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(file_path, root_dir):
+            return f"Security Guard: Appending to path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Appending to path '{path}' is blocked (system directory restriction)."
         if SecurityGuard.is_secret_path(file_path):
@@ -183,6 +201,8 @@ def get_filesystem_tools(root_dir: Path):
     def patch_file(path: str, target: str, replacement: str, replace_all: bool = False) -> str:
         """Replace an exact string target in a file with replacement."""
         file_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(file_path, root_dir):
+            return f"Security Guard: Patching path '{path}' is blocked (outside the workspace)."
         if not SecurityGuard.is_path_safe(file_path, root_dir):
             return f"Security Guard: Patching path '{path}' is blocked (system directory restriction)."
         if SecurityGuard.is_secret_path(file_path):
@@ -211,6 +231,8 @@ def get_filesystem_tools(root_dir: Path):
     def list_dir(path: str = ".") -> str:
         """List files and folders in a directory."""
         dir_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(dir_path, root_dir):
+            return f"Security Guard: Directory '{path}' is blocked (outside the workspace)."
         if not dir_path.exists():
             return f"Error: Directory '{path}' does not exist."
         if not dir_path.is_dir():
@@ -218,7 +240,14 @@ def get_filesystem_tools(root_dir: Path):
         try:
             items = []
             for item in sorted(dir_path.iterdir()):
-                rel = item.relative_to(root_dir)
+                if SecurityGuard.is_secret_path(item):
+                    continue
+                if not _is_workspace_path(item, root_dir):
+                    continue
+                try:
+                    rel = item.relative_to(root_dir.resolve())
+                except ValueError:
+                    continue
                 prefix = "[DIR] " if item.is_dir() else "[FILE]"
                 items.append(f"{prefix} {rel.as_posix()}")
             if not items:
@@ -230,6 +259,8 @@ def get_filesystem_tools(root_dir: Path):
     def search_files(query: str, path: str = ".", max_results: int = 40) -> str:
         """Search for a text string or pattern across all files in workspace."""
         dir_path = _resolve_workspace_path(root_dir, path)
+        if not _is_workspace_path(dir_path, root_dir):
+            return f"Security Guard: Search path '{path}' is blocked (outside the workspace)."
         if not dir_path.exists():
             return f"Error: Path '{path}' does not exist."
         matches = []
@@ -240,8 +271,10 @@ def get_filesystem_tools(root_dir: Path):
             if p.is_file():
                 if any(ignored in p.parts for ignored in ignore_dirs):
                     continue
+                if SecurityGuard.is_secret_path(p) or not _is_workspace_path(p, root_dir):
+                    continue
                 try:
-                    rel_p = p.relative_to(root_dir)
+                    rel_p = p.relative_to(root_dir.resolve())
                     with open(p, "r", encoding="utf-8", errors="ignore") as f:
                         for line_num, line in enumerate(f, 1):
                             if q_lower in line.lower():
