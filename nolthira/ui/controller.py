@@ -2,6 +2,7 @@ import re
 import sys
 import time
 import asyncio
+import io
 from typing import Dict, Any, Optional, List, Tuple
 from rich.console import Console
 from rich.live import Live
@@ -105,6 +106,8 @@ class AgentUIController:
                 pass
         self._prompt_invalidator = invalidate
         self._invalidate_prompt()
+        if self._thinking_active and self.interactive_prompt:
+            self._start_prompt_animation()
 
     def set_queued_messages(self, count: int):
         self.queued_messages = max(0, int(count or 0))
@@ -148,9 +151,10 @@ class AgentUIController:
         )
         self._set_main_state(state, message)
 
-        # Prompt Toolkit owns the terminal during an active turn. Its bottom
-        # toolbar replaces Rich Live so users can still type follow-up prompts.
+        # Prompt Toolkit owns the terminal while the user can redirect/queue
+        # prompts. Animate the original Piko mascot inside its bottom toolbar.
         if self.interactive_prompt:
+            self._start_prompt_animation()
             return
 
         try:
@@ -182,6 +186,23 @@ class AgentUIController:
             idx += 1
             await asyncio.sleep(0.09)
 
+    def _start_prompt_animation(self):
+        """Refresh Prompt Toolkit so the Rich-rendered Piko mascot stays animated."""
+        if not self._prompt_invalidator or (
+            self._timer_task is not None and not self._timer_task.done()
+        ):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            self._timer_task = loop.create_task(self._prompt_animation_ticker())
+        except RuntimeError:
+            pass
+
+    async def _prompt_animation_ticker(self):
+        while self._thinking_active and self.interactive_prompt:
+            self._invalidate_prompt()
+            await asyncio.sleep(0.09)
+
     def stop_status(self):
         """Stop the transient mascot and status ticker."""
         self._thinking_active = False
@@ -204,30 +225,39 @@ class AgentUIController:
             self.status = None
 
     def render_busy_toolbar(self):
-        """Render the main agent and every delegated worker above the busy prompt."""
-        from ..core.modes import get_mode
+        """Render the original animated Piko mascot with live multi-agent telemetry."""
+        from prompt_toolkit.formatted_text import ANSI
+        from rich.console import Console as RichConsole
+        from rich.text import Text
 
-        mode_spec = get_mode(self.mode_id)
         elapsed = (
-            time.perf_counter() - self._run_started_at
-            if self._run_started_at
+            time.perf_counter() - self._start_time
+            if self._start_time
             else 0.0
         )
-        fragments: List[Tuple[str, str]] = []
+        frame_idx = int(elapsed * 11)
+        width = max(64, getattr(self.console, "width", 100) or 100)
+        buffer = io.StringIO()
+        renderer = RichConsole(
+            file=buffer,
+            force_terminal=True,
+            color_system="truecolor",
+            width=width,
+            highlight=False,
+        )
 
-        def add(text: str, style: str = "class:busy-toolbar"):
-            fragments.append((style, text))
+        # Reuse the exact Piko sprite + telemetry widget used before busy input
+        # was introduced. It now lives in Prompt Toolkit's bottom toolbar.
+        renderer.print(self._render_mascot(frame_idx, elapsed))
 
         main = self.agents["main"]
-        state = str(main.get("state", "thinking")).upper()
-        add("  ◈ NOLTHIRA  ", "class:busy-toolbar.title")
-        add(f"{state}", "class:busy-toolbar.state")
-        add(f"  {mode_spec.icon} {mode_spec.label}", "class:busy-toolbar.meta")
-        provider = self.provider_name or "router"
-        add(f"  ·  {provider} / {self._short_model()}  ·  {elapsed:.1f}s\n", "class:busy-toolbar.meta")
-
-        add("  MAIN  ", "class:busy-toolbar.title")
-        add(f"{main.get('activity', 'Working')}\n", "class:busy-toolbar.active")
+        main_line = Text()
+        main_line.append("  MAIN  ", style="bold #00ffd7")
+        main_line.append(
+            str(main.get("activity", "Working")),
+            style="bold #38bdf8",
+        )
+        renderer.print(main_line)
 
         workers = sorted(
             (agent for agent_id, agent in self.agents.items() if agent_id != "main"),
@@ -241,28 +271,48 @@ class AgentUIController:
                 1 for worker in workers
                 if worker.get("state") not in ("completed", "error", "cancelled", "timeout")
             )
-            add(f"  WORKERS  {active_count} active / {len(workers)} tracked\n", "class:busy-toolbar.title")
+            worker_line = Text()
+            worker_line.append(
+                f"  WORKERS  {active_count} active / {len(workers)} tracked",
+                style="bold #00d7af",
+            )
+            renderer.print(worker_line)
             for worker in workers[:6]:
                 worker_state = str(worker.get("state", "starting")).upper()
                 status_style = (
-                    "class:busy-toolbar.error"
+                    "bold red"
                     if worker_state in ("ERROR", "TIMEOUT", "CANCELLED")
                     else (
-                        "class:busy-toolbar.done"
+                        "bold green"
                         if worker_state == "COMPLETED"
-                        else "class:busy-toolbar.active"
+                        else "bold #38bdf8"
                     )
                 )
-                add(f"   ├─ @{worker.get('role', 'worker')}  ", "class:busy-toolbar.meta")
-                add(f"{worker_state}  ", status_style)
-                add(f"{worker.get('activity', 'Working')}\n", "class:busy-toolbar.meta")
+                line = Text("   ├─ ")
+                line.append(f"@{worker.get('role', 'worker')}  ", style="bold #a78bfa")
+                line.append(f"{worker_state}  ", style=status_style)
+                line.append(
+                    str(worker.get("activity", "Working")),
+                    style="#cbd5e1",
+                )
+                renderer.print(line)
         else:
-            add("  WORKERS  No delegated workers yet\n", "class:busy-toolbar.meta")
+            renderer.print("  WORKERS  No delegated workers yet", style="dim")
 
-        queue_style = "class:busy-toolbar.queued" if self.queued_messages else "class:busy-toolbar.meta"
-        add(f"  QUEUE  {self.queued_messages} pending  ", queue_style)
-        add("· Enter sends a follow-up while busy · /interrupt or Ctrl+C stops the run", "class:busy-toolbar.hint")
-        return fragments
+        queue_line = Text()
+        queue_line.append(
+            f"  QUEUE  {self.queued_messages} pending",
+            style="bold #fbbf24" if self.queued_messages else "dim",
+        )
+        queue_line.append(
+            "  ·  type a prompt to redirect, Shift+Tab/Tab to queue",
+            style="dim",
+        )
+        renderer.print(queue_line)
+
+        # ANSI lets Prompt Toolkit render Rich's true-color sprite and text
+        # without taking ownership of stdin or breaking the active prompt.
+        return ANSI(buffer.getvalue())
 
     def _print_assistant_header(self):
         if not self.header_printed:
@@ -356,7 +406,7 @@ class AgentUIController:
         if not self.interactive_prompt:
             self.start_thinking(f"Executing {tool_name}...")
         else:
-            self._invalidate_prompt()
+            self.start_thinking(f"Executing {tool_name}...")
 
     def on_tool_result(self, tool_name: str, result: str, elapsed: float = 0.0):
         """Called when a tool execution completes."""
@@ -366,7 +416,7 @@ class AgentUIController:
         if not self.interactive_prompt:
             self.start_thinking("Synthesizing next step...")
         else:
-            self._invalidate_prompt()
+            self.start_thinking("Synthesizing next step...")
 
     def on_subagent_event(self, event_type: str, message: str):
         """Track every delegated worker and expose it in the busy terminal toolbar."""
