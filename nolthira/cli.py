@@ -1223,7 +1223,7 @@ async def _run_interruptible_agent(
             if request is not None:
                 return (
                     f"  ⚠ terminal approval [{request.risk_level}] "
-                    "[a]llow once · [s]ession · [d]eny · [x]deny session ❯ "
+                    "[a] allow once · [s] always allow this session · [d] deny · [x] deny this session ❯ "
                 )
             mode_label = "QUEUE" if input_mode["queue"] else "REDIRECT"
             action = "send after current turn" if input_mode["queue"] else "interrupt current operation"
@@ -1262,6 +1262,7 @@ async def _run_interruptible_agent(
                     "s": "allow_session",
                     "/allow-session": "allow_session",
                     "allow session": "allow_session",
+                    "/always": "allow_session",
                     "always": "allow_session",
                     "d": "deny_once",
                     "/deny": "deny_once",
