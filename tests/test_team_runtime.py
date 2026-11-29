@@ -35,6 +35,29 @@ class TeamBoardValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(updated)
         self.assertEqual(task.status, "pending")
 
+    async def test_worker_cannot_update_tasks_without_active_task_scope(self):
+        board = self.make_board()
+        task = await board.create_task("Build", "Build it", "coder")
+        updated = await board.update_task(
+            task.id,
+            status="completed",
+            actor="coder",
+        )
+        self.assertIsNone(updated)
+        self.assertEqual(task.status, "pending")
+
+    async def test_worker_can_update_its_exact_active_task(self):
+        board = self.make_board()
+        task = await board.create_task("Build", "Build it", "coder")
+        updated = await board.update_task(
+            task.id,
+            status="completed",
+            actor="coder",
+            actor_task_id=task.id,
+        )
+        self.assertIs(task, updated)
+        self.assertEqual(task.status, "completed")
+
     async def test_worker_cannot_update_another_task_assigned_to_same_role(self):
         board = self.make_board()
         own = await board.create_task("Own", "Own task", "coder")
@@ -92,6 +115,29 @@ class TeamRolePermissionTests(unittest.TestCase):
         self.assertIsNone(registry.get("write_file"))
         self.assertIsNone(registry.get("run_command"))
         self.assertIsNone(registry.get("mcp_admin"))
+
+
+class TeamFallbackRoleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_analyst_receives_read_only_analysis_task_not_implementation_task(self):
+        board = TeamBoard(
+            run_id="fallback-roles",
+            goal="audit an application",
+            preset="audit",
+            mode="team",
+            roles=["planner", "coder", "analyst"],
+        )
+        manager = TeamManager(llm_client=None, root_dir=None)
+        await manager._populate_fallback_tasks(
+            board,
+            goal="audit an application",
+            roles=board.roles,
+        )
+        analyst_tasks = [item for item in board.tasks if item.assigned_to == "analyst"]
+        self.assertEqual(len(analyst_tasks), 1)
+        self.assertIn("inspect & verify", analyst_tasks[0].title.lower())
+        coder_tasks = [item for item in board.tasks if item.assigned_to == "coder"]
+        self.assertEqual(len(coder_tasks), 1)
+        self.assertIn("implement", coder_tasks[0].title.lower())
 
 
 class TeamSchedulerTests(unittest.IsolatedAsyncioTestCase):
