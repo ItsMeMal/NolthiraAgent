@@ -122,6 +122,16 @@ class CheckpointManagerTests(unittest.TestCase):
                 with self.assertRaises(CheckpointError):
                     self.manager._safe_relative_path(path)
 
+    def test_checkpoint_tools_register_lazily_even_when_workspace_is_fs_root_or_home_ancestor(self):
+        tools = {t.name: t for t in get_checkpoint_tools(self.workspace.anchor and Path(self.workspace.anchor) or self.workspace)}
+        self.assertEqual(
+            set(tools),
+            {"create_checkpoint", "list_checkpoints", "inspect_checkpoint", "restore_checkpoint"},
+        )
+        res = tools["create_checkpoint"].handler(label="root test")
+        self.assertIsInstance(res, dict)
+        self.assertIn("error", res)
+
     def test_checkpoint_tools_are_registered(self):
         with patch("nolthira.checkpoints.manager.Path.home", return_value=self.workspace.parent):
             names = {tool.name for tool in get_checkpoint_tools(self.workspace)}

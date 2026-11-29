@@ -1,31 +1,36 @@
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .base import Tool
 from ..checkpoints import CheckpointError, CheckpointManager
 
 
 def get_checkpoint_tools(root_dir: Path):
-    manager = CheckpointManager(root_dir)
+    manager_box: List[Optional[CheckpointManager]] = [None]
+
+    def _get_manager() -> CheckpointManager:
+        if manager_box[0] is None:
+            manager_box[0] = CheckpointManager(root_dir)
+        return manager_box[0]
 
     def create_checkpoint(label: str = "") -> Dict[str, Any]:
         """Snapshot eligible workspace files before risky or broad code changes."""
         try:
-            return manager.create_checkpoint(label=label)
+            return _get_manager().create_checkpoint(label=label)
         except (CheckpointError, OSError) as error:
             return {"error": str(error)}
 
     def list_checkpoints(limit: int = 20) -> List[Dict[str, Any]]:
         """List recent valid workspace checkpoints."""
         try:
-            return manager.list_checkpoints(limit=limit)
+            return _get_manager().list_checkpoints(limit=limit)
         except (CheckpointError, OSError, ValueError) as error:
             return [{"error": str(error)}]
 
     def inspect_checkpoint(checkpoint_id: str) -> Dict[str, Any]:
         """Inspect metadata for one checkpoint without changing the workspace."""
         try:
-            return manager.inspect_checkpoint(checkpoint_id)
+            return _get_manager().inspect_checkpoint(checkpoint_id)
         except (CheckpointError, OSError, ValueError) as error:
             return {"error": str(error)}
 
@@ -36,7 +41,7 @@ def get_checkpoint_tools(root_dir: Path):
     ) -> Dict[str, Any]:
         """Restore a checkpoint. Exact mode deletes eligible post-checkpoint files and requires explicit confirmation."""
         try:
-            return manager.restore_checkpoint(
+            return _get_manager().restore_checkpoint(
                 checkpoint_id=checkpoint_id,
                 mode=mode,
                 confirm_exact=confirm_exact,

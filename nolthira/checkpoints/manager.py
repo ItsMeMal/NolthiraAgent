@@ -55,11 +55,19 @@ class CheckpointManager:
         if not self.workspace.exists() or not self.workspace.is_dir():
             raise CheckpointError(f"Workspace directory does not exist: {self.workspace}")
 
+        explicit_storage = storage_root is not None
         if storage_root is None:
             digest = hashlib.sha256(str(self.workspace).encode("utf-8")).hexdigest()[:16]
             storage_root = NOLTHIRA_HOME / "checkpoints" / digest
         self.storage_root = Path(storage_root).expanduser().resolve()
-        if self.storage_root == self.workspace or self.workspace in self.storage_root.parents:
+        self._is_fs_root = self.workspace == self.workspace.parent
+        nolthira_home_resolved = Path(NOLTHIRA_HOME).expanduser().resolve()
+        inside_nolthira_home = (
+            not explicit_storage
+            and (self.storage_root == nolthira_home_resolved or nolthira_home_resolved in self.storage_root.parents)
+            and (self._is_fs_root or self.workspace in nolthira_home_resolved.parents)
+        )
+        if not inside_nolthira_home and (self.storage_root == self.workspace or self.workspace in self.storage_root.parents):
             raise CheckpointError("Checkpoint storage must be outside the workspace.")
         self.storage_root.mkdir(parents=True, exist_ok=True)
         try:
@@ -131,6 +139,10 @@ class CheckpointManager:
         return path
 
     def create_checkpoint(self, label: str = "") -> Dict[str, Any]:
+        if self._is_fs_root:
+            raise CheckpointError(
+                "Checkpoints are disabled when workspace is filesystem root; open Nolthira inside a project directory."
+            )
         clean_label = re.sub(r"\s+", " ", str(label or "").strip())[:120]
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         checkpoint_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
