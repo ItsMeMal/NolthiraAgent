@@ -292,8 +292,11 @@ class TeamManager:
                 results[target_role_id] = f"{previous}\n\n{entry}".strip() if previous else entry
 
                 current = next((item for item in board.tasks if item.id == task.id), None)
-                if current and current.status == "in_progress":
-                    failed = str(output).lstrip().startswith("Error in ")
+                failed = str(output).lstrip().startswith(("Error in ", "Error:", "[Error"))
+                if current and (
+                    current.status == "in_progress"
+                    or (failed and current.status == "completed")
+                ):
                     await board.update_task(
                         task.id,
                         status="failed" if failed else "completed",
