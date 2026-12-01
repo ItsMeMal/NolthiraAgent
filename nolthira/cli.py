@@ -833,11 +833,13 @@ async def main_async():
                 elif cmd in ("/provider", "/providers", "/connect"):
                     provider_parts = text.strip().split(maxsplit=1)
                     provider_action = provider_parts[1].strip().lower() if len(provider_parts) > 1 else ""
-                    if provider_action in ("add", "edit", "test", "remove", "delete", "manage"):
+                    if provider_action in ("edit", "test", "remove", "delete", "manage"):
                         from .ui.interactive import interactive_manage_custom_providers
                         await interactive_manage_custom_providers(
                             session, llm, env_path, action=provider_action
                         )
+                    elif provider_action:
+                        console.print("  [dim]Use /provider to open the provider list. Select Custom Router there to add one.[/dim]\n")
                     else:
                         await interactive_select_provider(session, llm, env_path)
                     ui_controller.update_model(llm.model)
