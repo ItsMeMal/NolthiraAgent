@@ -353,7 +353,7 @@ async def interactive_manage_custom_providers(
     env_path: Path,
     action: str = "manage",
 ):
-    """Add, edit, test, and remove saved custom router profiles."""
+    """Edit, test, and remove saved custom router profiles."""
     import httpx
     from ..providers.store import custom_provider_id
 
@@ -361,44 +361,17 @@ async def interactive_manage_custom_providers(
     action = (action or "manage").lower()
     if action == "manage":
         action = (await session.prompt_async(
-            "  Custom routers: [a]dd / [e]dit / [t]est / [r]emove / [q]uit ❯ ",
+            "  Custom routers: [e]dit / [t]est / [r]emove / [q]uit ❯ ",
             is_password=False,
         )).strip().lower()
-        action = {"a": "add", "e": "edit", "t": "test", "r": "remove", "q": "quit"}.get(action, action)
+        action = {"e": "edit", "t": "test", "r": "remove", "q": "quit"}.get(action, action)
 
     if action in ("quit", "q", ""):
         return
 
-    if action == "add":
-        name = (await session.prompt_async("  Provider name ❯ ", is_password=False)).strip()
-        base = (await session.prompt_async("  API Base URL ❯ ", is_password=False)).strip()
-        parsed = urlparse(base)
-        if not name or parsed.scheme not in ("http", "https") or not parsed.netloc:
-            console.print("  [red]A provider name and valid HTTP(S) API Base URL are required.[/red]\n")
-            return
-        provider_id = custom_provider_id(name, base)
-        if store.get_profile(provider_id):
-            console.print("  [yellow]That custom provider already exists. Use /provider edit.[/yellow]\n")
-            return
-        try:
-            key = (await session.prompt_async("  API Key (optional) ❯ ", is_password=True)).strip()
-        finally:
-            session.is_password = False
-        store.save_profile(
-            provider_id=provider_id,
-            name=name,
-            api_base=base,
-            api_key=key,
-            model="",
-            protocol="openai-chat-completions",
-            activate=False,
-        )
-        console.print(f"  [green]✔ Saved custom provider: {name}[/green] [dim]({provider_id})[/dim]\n")
-        return
-
     profiles = store.list_custom_profiles()
     if not profiles:
-        console.print("  [dim]No saved custom routers. Use /provider add to create one.[/dim]\n")
+        console.print("  [dim]No saved custom routers to manage. Choose Custom Router from /provider to add one.[/dim]\n")
         return
 
     choices = [
@@ -509,7 +482,7 @@ async def interactive_manage_custom_providers(
             console.print(f"  [red]Connection test failed:[/red] {type(exc).__name__}: {exc}\n")
         return
 
-    console.print("  [yellow]Unknown provider action. Use /provider add|edit|test|remove|manage.[/yellow]\n")
+    console.print("  [yellow]Unknown provider action. Use /provider edit|test|remove|manage.[/yellow]\n")
 
 async def _run_arrow_key_model_picker(
     models: List[ModelInfo],
@@ -743,7 +716,7 @@ async def interactive_select_model(
 
     if not targets:
         console.print("\n  [yellow]No connected provider profiles are available for model discovery.[/yellow]")
-        console.print("  [dim]Use /provider to connect a provider, or /provider add to save a custom router.[/dim]\n")
+        console.print("  [dim]Use /provider to open the provider list and select Custom Router.[/dim]\n")
         return
 
     force = force_check
