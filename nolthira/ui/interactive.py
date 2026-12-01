@@ -644,7 +644,8 @@ async def _run_arrow_key_model_picker(
                 health_label = "○ Belum dicek"
             status_str = f"{health_label} ← in use" if is_active else health_label
             tag_str = f"[{m.tag}]"
-            display_name = (m.name or m.id)[:40]\n            row_str = f"{prefix}{display_name:<40} {tag_str:<15} {m.context:<7} {status_str}\\n"
+            display_name = (m.name or m.id)[:40]
+            row_str = f"{prefix}{display_name:<40} {tag_str:<15} {m.context:<7} {status_str}\n"
             lines.append((line_style, row_str))
 
         hint_base = "↑/↓ move • type to filter • Ctrl+R re-check • Enter select • Esc cancel"

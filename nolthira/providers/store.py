@@ -62,6 +62,8 @@ class ProviderConfigStore:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return self._empty()
+        except UnicodeDecodeError as exc:
+            return self._quarantine_corrupt_file(str(exc))
         except OSError as exc:
             raise ProviderStoreError(f"Cannot read provider store: {self.path}") from exc
 

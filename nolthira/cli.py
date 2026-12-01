@@ -312,6 +312,16 @@ async def main_async():
             auth_type="oauth" if initial_provider.id == "mallss_nexus_route" else "api_key",
             activate=True,
         )
+        if (
+            config.API_KEY
+            and not initial_key
+            and not initial_provider.is_local
+            and initial_provider.id != "mallss_nexus_route"
+        ):
+            console.print(
+                "  [yellow]A generic legacy API key was not imported because its provider is ambiguous. "
+                "Use /provider to attach it to the correct router.[/yellow]"
+            )
         config.API_KEY = initial_key
 
     # Initialize subsystems
