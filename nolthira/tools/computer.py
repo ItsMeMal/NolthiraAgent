@@ -344,13 +344,20 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
 
             try:
                 if IS_TERMUX:
-                    opener = "termux-open-url" if "://" in target else "termux-open"
+                    is_url = "://" in target
+                    if not is_url and not Path(target).expanduser().exists():
+                        return (
+                            "Termux can open URLs and existing local files, but cannot launch Android "
+                            "apps by display name. Provide a URL or a valid file path."
+                        )
+                    opener = "termux-open-url" if is_url else "termux-open"
                     if not shutil.which(opener):
                         return (
                             "Termux open commands were not found. Install the Termux tools package "
                             "and run: pkg install termux-tools"
                         )
                     subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return f"Opened local file or URL: {target}"
                 elif sys.platform == "win32":
                     subprocess.Popen(target, shell=True)
                 elif sys.platform == "darwin":
