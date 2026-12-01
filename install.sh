@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  ⚡ Nolthira Agent Orchestrator - Universal Linux & macOS Installer
+#  ⚡ Nolthira Agent Orchestrator - Universal Linux, macOS & Termux Installer
 #  Usage: curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | bash
 # ==============================================================================
 
@@ -26,13 +26,37 @@ printf "${NC}"
 echo ""
 printf "${GREEN}  ⚡ Nolthira Agent Orchestrator Installer\n${NC}"
 
-# Detect OS
-OS_NAME="$(uname -s)"
-case "${OS_NAME}" in
-    Linux*)     PLATFORM="Linux" ;;
-    Darwin*)    PLATFORM="macOS" ;;
-    *)          PLATFORM="Unknown" ;;
-esac
+# Detect OS. Android/Termux reports Linux, so check its environment markers first.
+IS_TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"/com.termux/"* ]]; then
+    IS_TERMUX=1
+    PLATFORM="Termux"
+else
+    OS_NAME="$(uname -s)"
+    case "${OS_NAME}" in
+        Linux*)  PLATFORM="Linux" ;;
+        Darwin*) PLATFORM="macOS" ;;
+        *)       PLATFORM="Unknown" ;;
+    esac
+fi
+
+# Bootstrap Termux packages before checking Python or Git.
+if [ "$IS_TERMUX" -eq 1 ]; then
+    if ! command -v pkg >/dev/null 2>&1; then
+        printf "${RED}  [X] Termux package manager 'pkg' was not found. Run this inside the Termux app.\\n${NC}"
+        exit 1
+    fi
+    NEED_TERMUX_PACKAGES=0
+    for cmd in python python3 git curl; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            NEED_TERMUX_PACKAGES=1
+        fi
+    done
+    if [ "$NEED_TERMUX_PACKAGES" -eq 1 ]; then
+        printf "${CYAN}  [..] Installing Termux runtime packages (Python, Git, curl)...\\n${NC}"
+        pkg install -y python git curl
+    fi
+fi
 
 printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${HOME}/.nolthira\n"
 printf "  ────────────────────────────────────────────────────────────\n${NC}"
@@ -57,10 +81,12 @@ done
 if [ -z "$PYTHON_BIN" ]; then
     printf "${RED}  [X] Python 3.10+ is required but not found.\n${NC}"
     printf "${YELLOW}      Please install Python 3.10+ using your package manager:\n"
-    if [ "$PLATFORM" = "macOS" ]; then
-        printf "        brew install python\n"
+    if [ "$IS_TERMUX" -eq 1 ]; then
+        printf "        pkg install -y python git curl\\n"
+    elif [ "$PLATFORM" = "macOS" ]; then
+        printf "        brew install python\\n"
     else
-        printf "        sudo apt update && sudo apt install -y python3 python3-venv python3-pip git curl\n"
+        printf "        sudo apt update && sudo apt install -y python3 python3-venv python3-pip git curl\\n"
     fi
     printf "${NC}\n"
     exit 1
@@ -170,6 +196,14 @@ if [ "$IS_HEALTHY_VENV" -eq 0 ]; then
     fi
 fi
 
+# Termux keeps Python packages inside the app prefix; repair the venv with pkg's pip if needed.
+if [ "$IS_TERMUX" -eq 1 ] && { [ ! -f "${VENV_PYTHON}" ] || ! "${VENV_PYTHON}" -m pip --version >/dev/null 2>&1; }; then
+    printf "${CYAN}  [..] Installing Termux pip support and rebuilding the virtual environment...\\n${NC}"
+    pkg install -y python-pip python-ensurepip-wheels
+    rm -rf "${VENV_DIR}"
+    "$PYTHON_BIN" -m venv "${VENV_DIR}"
+fi
+
 # Determine final execution runtime (venv vs user-level fallback)
 if [ -f "${VENV_PYTHON}" ] && "${VENV_PYTHON}" -m pip --version >/dev/null 2>&1; then
     USE_VENV=1
@@ -181,17 +215,38 @@ else
     printf "${YELLOW}  [!] Virtual environment pip unavailable. Using user-level Python packages.\n${NC}"
 fi
 
-# 6. Install dependencies
-printf "${CYAN}  [..] Installing Nolthira dependencies (httpx, rich, prompt_toolkit, ddgs, pydantic, pyautogui, pillow)...\n${NC}"
-if [ "$USE_VENV" -eq 1 ]; then
-    "${VENV_PYTHON}" -m pip install --quiet --upgrade pip 2>/dev/null || true
-    "${VENV_PYTHON}" -m pip install --quiet -r "${ENGINE_DIR}/requirements.txt"
-else
-    # Handles Debian/Ubuntu PEP 668 externally-managed environment
-    "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages -r "${ENGINE_DIR}/requirements.txt" 2>/dev/null || \
-    "$PYTHON_BIN" -m pip install --user --quiet -r "${ENGINE_DIR}/requirements.txt"
+# 6. Install core dependencies; desktop GUI packages are deliberately optional on mobile.
+if [ "$IS_TERMUX" -eq 1 ] && [ "$USE_VENV" -ne 1 ]; then
+    printf "${RED}  [X] Termux requires an isolated virtual environment; refusing to install into the app's system Python.\\n${NC}"
+    printf "${YELLOW}      Run: pkg install -y python python-pip python-ensurepip-wheels\\n${NC}"
+    exit 1
 fi
-printf "${GREEN}  [OK] Dependencies installed successfully.\n${NC}"
+
+printf "${CYAN}  [..] Installing Nolthira core dependencies...\\n${NC}"
+if [ "$IS_TERMUX" -eq 1 ]; then
+    # Limit native Rust compilation parallelism to reduce memory pressure on phones.
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+    if ! "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"; then
+        printf "${YELLOW}  [!] A native Python dependency failed to build. Installing the Termux build toolchain and retrying once...\\n${NC}"
+        pkg install -y clang make pkg-config rust
+        "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"
+    fi
+else
+    if [ "$USE_VENV" -eq 1 ]; then
+        "${VENV_PYTHON}" -m pip install --quiet --upgrade pip 2>/dev/null || true
+        "${VENV_PYTHON}" -m pip install --quiet -r "${ENGINE_DIR}/requirements.txt"
+        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\\n${NC}"
+        "${RUN_PYTHON}" -m pip install --quiet "${ENGINE_DIR}[desktop]"
+    else
+        # Handles Debian/Ubuntu PEP 668 externally-managed environments.
+        "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages -r "${ENGINE_DIR}/requirements.txt" 2>/dev/null || \
+        "$PYTHON_BIN" -m pip install --user --quiet -r "${ENGINE_DIR}/requirements.txt"
+        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\\n${NC}"
+        "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages "${ENGINE_DIR}[desktop]" 2>/dev/null || \
+        "$PYTHON_BIN" -m pip install --user --quiet "${ENGINE_DIR}[desktop]"
+    fi
+fi
+printf "${GREEN}  [OK] Dependencies installed successfully.\\n${NC}"
 
 # 7. Setup default ~/.nolthira/.env if not present
 GLOBAL_ENV="${NOLTHIRA_HOME}/.env"
@@ -225,7 +280,13 @@ printf "${GREEN}  [OK] Created CLI launcher in ${BIN_DIR}\n${NC}"
 
 # 9. Link directly into system PATH locations so 'nolthira' works INSTANTLY in any open shell
 LINKED_SYSTEM=0
-for sys_dir in /usr/local/bin /usr/bin; do
+if [ "$IS_TERMUX" -eq 1 ]; then
+    SYSTEM_PATH_DIRS=("$PREFIX/bin")
+else
+    SYSTEM_PATH_DIRS=(/usr/local/bin /usr/bin)
+fi
+
+for sys_dir in "${SYSTEM_PATH_DIRS[@]}"; do
     if [ -d "$sys_dir" ]; then
         if [ -w "$sys_dir" ] || [ "$(id -u)" -eq 0 ]; then
             ln -sf "${LAUNCHER}" "${sys_dir}/nolthira" 2>/dev/null
