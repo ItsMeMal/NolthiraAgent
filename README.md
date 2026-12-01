@@ -73,7 +73,7 @@ curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install
 ### Android (Termux)
 Install Termux from a supported distribution, then run:
 ```bash
-pkg update
+pkg update -y
 pkg install -y python git curl
 curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | bash
 ```
