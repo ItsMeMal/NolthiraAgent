@@ -21,6 +21,7 @@ from .skills import SkillManager
 from .cron import CronScheduler
 from .orchestrator import SubagentManager
 from .providers.manager import ProviderManager
+from .providers.store import ProviderConfigStore, custom_provider_id
 from .mcp import MCPManager
 from .plugins import PluginManager
 from .gateways import GatewayManager
@@ -275,8 +276,39 @@ async def main_async():
     if not gateway_target and args.subcommand and args.subcommand[0].lower() == "gateway":
         gateway_target = args.subcommand[1].lower() if len(args.subcommand) > 1 else "all"
 
-    # Active configuration .env path (workspace override or global ~/.nolthira/.env)
+    # Keep .env for legacy/non-provider settings. Provider profiles live in the
+    # stable home store so changing cwd cannot switch or lose the active credentials.
     env_path = config.ENV_PATH
+    provider_store = ProviderConfigStore()
+    stored_provider = provider_store.get_active_profile()
+    if stored_provider and stored_provider.get("api_base"):
+        config.API_BASE = str(stored_provider["api_base"]).rstrip("/")
+        config.API_KEY = "" if stored_provider.get("auth_type") == "oauth" else str(stored_provider.get("api_key") or "")
+        if stored_provider.get("model"):
+            config.MODEL = str(stored_provider["model"])
+    else:
+        initial_provider = ProviderManager.detect_active_provider(config.API_BASE)
+        initial_provider_id = initial_provider.id
+        if initial_provider_id == "custom":
+            initial_provider_id = custom_provider_id(initial_provider.name, config.API_BASE)
+        initial_key = ""
+        if initial_provider.id != "mallss_nexus_route":
+            initial_key = (
+                os.getenv(initial_provider.env_key, "").strip()
+                if initial_provider.env_key else ""
+            ) or str(config.API_KEY or "").strip()
+        provider_store.save_profile(
+            provider_id=initial_provider_id,
+            name=initial_provider.name,
+            api_base=config.API_BASE,
+            api_key=initial_key,
+            model=config.MODEL,
+            is_local=initial_provider.is_local,
+            protocol=initial_provider.protocol,
+            auth_type="oauth" if initial_provider.id == "mallss_nexus_route" else "api_key",
+            activate=True,
+        )
+        config.API_KEY = initial_key
 
     # Initialize subsystems
     memory = SQLiteMemory(config.MEMORY_DB_PATH)
@@ -1355,7 +1387,7 @@ async def main_async():
                     continue
 
             # Check if API key is configured
-            if not config.API_KEY or config.API_KEY == "your_api_key_here":
+            if (llm.token_provider is None) and (not config.API_KEY or config.API_KEY == "your_api_key_here"):
                 active_prov = ProviderManager.detect_active_provider(config.API_BASE)
                 if not active_prov.is_local:
                     console.print(

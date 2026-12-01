@@ -1,6 +1,7 @@
 import os
 import asyncio
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Optional, List, Dict, Any
 from rich.console import Console
 from prompt_toolkit import PromptSession
@@ -13,6 +14,7 @@ from prompt_toolkit.styles import Style
 
 from ..providers.manager import ProviderManager, ProviderProfile, ModelInfo, PROVIDERS, parse_context_window_tokens
 from ..providers.nexus_route_oauth import NexusRouteOAuth
+from ..providers.store import ProviderConfigStore
 from ..core.modes import AGENT_MODES, MODE_ORDER, get_mode
 from ..config import config
 
@@ -203,12 +205,16 @@ async def _run_arrow_key_provider_picker(providers: List[ProviderProfile], activ
     return result[0]
 
 async def interactive_select_provider(session: PromptSession, current_llm, env_path: Path):
-    """Full-featured interactive provider switcher with arrow-key navigation."""
+    """Switch providers while preserving each provider's own endpoint, key, and model."""
+    from ..providers.store import ProviderConfigStore, custom_provider_id
+
+    store = ProviderConfigStore()
+    saved_active = store.get_active_profile()
     active_profile = ProviderManager.detect_active_provider(config.API_BASE)
-    providers = ProviderManager.list_providers()
+    active_id = saved_active.get("id") if saved_active else active_profile.id
 
     try:
-        selected = await _run_arrow_key_provider_picker(providers, active_profile.id)
+        selected = await _run_arrow_key_provider_picker(ProviderManager.list_providers(), active_id)
     except Exception:
         selected = None
 
@@ -216,86 +222,123 @@ async def interactive_select_provider(session: PromptSession, current_llm, env_p
         console.print("  [dim]Provider selection cancelled.[/dim]\n")
         return
 
-    # Mallss Nexus Route is OAuth-first: no password or manual API key is requested.
+    saved_profile = store.get_profile(selected.id)
+    is_new_custom = selected.id == "custom"
     is_nexus_oauth = selected.id == "mallss_nexus_route"
-    oauth_client = NexusRouteOAuth() if is_nexus_oauth else None
+    target_base = str((saved_profile or {}).get("api_base") or selected.default_base or "").strip()
 
-    # Base URL configuration. Region-aware providers expose an override because
-    # account region and API-key region must match for several hosted services.
-    target_base = selected.default_base
-    if selected.id == "custom":
+    if is_new_custom:
         prompt_default = config.API_BASE
-    else:
-        prompt_default = selected.default_base
-    if selected.id in {"custom", "bedrock", "alibaba_model_studio", "byteplus"}:
-        custom_base = (
-            await session.prompt_async(
-                f"\n  Enter API Base URL [{prompt_default}] (Enter to keep) ❯ ",
-                is_password=False,
-            )
-        ).strip()
+        custom_base = (await session.prompt_async(
+            f"\n  Enter API Base URL [{prompt_default}] ❯ ", is_password=False
+        )).strip()
+        target_base = custom_base or prompt_default
+        if not target_base:
+            console.print("  [bold red]An API Base URL is required for a custom router.[/bold red]\n")
+            return
+        suggested_name = (urlparse(target_base).hostname or "Custom Router").split(":")[0]
+        custom_name = (await session.prompt_async(
+            f"  Provider name [{suggested_name}] ❯ ", is_password=False
+        )).strip() or suggested_name
+        provider_id = custom_provider_id(custom_name, target_base)
+        selected = ProviderProfile(
+            id=provider_id,
+            name=custom_name,
+            default_base=target_base,
+            env_key="",
+            description=f"Saved custom router at {target_base}",
+            protocol="openai-chat-completions",
+        )
+        saved_profile = store.get_profile(provider_id)
+
+    # Preserve provider-specific endpoint overrides on later visits.
+    if not target_base:
+        console.print("  [bold red]Provider API Base URL is empty.[/bold red]\n")
+        return
+    if selected.id in {"bedrock", "alibaba_model_studio", "byteplus"}:
+        custom_base = (await session.prompt_async(
+            f"\n  Enter API Base URL [{target_base}] (Enter to keep) ❯ ", is_password=False
+        )).strip()
         if custom_base:
             target_base = custom_base
-        elif selected.id == "custom" and not target_base:
-            target_base = config.API_BASE
 
-    # Ordinary providers use API keys. Mallss Nexus Route uses account OAuth,
-    # so the website password never enters this CLI or its project .env file.
+    oauth_client = NexusRouteOAuth() if is_nexus_oauth else None
     if is_nexus_oauth:
-        console.print("  [dim]Opening Mallss Nexus Route account authorization...[/dim]")
-        try:
-            oauth_tokens = await oauth_client.login()
-            target_key = oauth_tokens["access_token"]
-        except Exception as exc:
-            console.print(f"  [bold red]Account login failed:[/bold red] {exc}\n")
-            return
-    else:
-        target_key = (
-            os.getenv(selected.env_key, "").strip()
-            if selected.env_key
-            else ""
-        ) or config.API_KEY
-        if not selected.is_local:
-            existing_masked = f"{target_key[:6]}...{target_key[-4:]}" if len(target_key) > 10 else (target_key or "None")
-            console.print(f"  [dim]Current API Key for {selected.name}: {existing_masked}[/dim]")
+        if not oauth_client.has_session():
+            console.print("  [dim]Opening Mallss Nexus Route account authorization...[/dim]")
             try:
-                new_key = (await session.prompt_async("  Enter API Key (press Enter to keep existing) ❯ ", is_password=True)).strip()
+                await oauth_client.login()
+            except Exception as exc:
+                console.print(f"  [bold red]Account login failed:[/bold red] {exc}\n")
+                return
+        target_key = ""
+        auth_type = "oauth"
+    else:
+        # Prefer the provider's own persisted key. Only consult its dedicated
+        # environment variable; never fall back to another provider's active key.
+        target_key = str((saved_profile or {}).get("api_key") or "").strip()
+        if not target_key and selected.env_key and selected.id != "custom" and not selected.id.startswith("custom_"):
+            target_key = os.getenv(selected.env_key, "").strip()
+        if not target_key and selected.id == active_id:
+            target_key = str(config.API_KEY or "").strip()
+        if selected.is_local:
+            target_key = "ollama"
+        else:
+            existing_masked = (
+                f"{target_key[:6]}...{target_key[-4:]}"
+                if len(target_key) > 10 else (target_key or "None")
+            )
+            console.print(f"  [dim]Saved API Key for {selected.name}: {existing_masked}[/dim]")
+            try:
+                new_key = (await session.prompt_async(
+                    "  Enter API Key (press Enter to keep saved key) ❯ ", is_password=True
+                )).strip()
             finally:
                 session.is_password = False
             if new_key:
                 target_key = new_key
-        else:
-            target_key = "ollama"
+        auth_type = "api_key"
 
-    config.API_BASE = target_base
+    target_model = str((saved_profile or {}).get("model") or config.MODEL or "").strip()
+    config.API_BASE = target_base.rstrip("/")
     config.API_KEY = target_key
-    current_llm.api_base = target_base.rstrip("/")
+    config.MODEL = target_model or config.MODEL
+    current_llm.api_base = config.API_BASE
     current_llm.api_key = target_key
-    # Do not carry a previous provider's model context into this new endpoint.
+    current_llm.model = config.MODEL
     current_llm.context_window = 0
-    os.environ["OPENAI_API_BASE"] = target_base
-    updates = {"OPENAI_API_BASE": target_base}
-    if is_nexus_oauth:
-        current_llm.token_provider = oauth_client.get_access_token
-        os.environ["NOLTHIRA_AUTH_PROVIDER"] = "mallss_nexus_route"
-        updates["NOLTHIRA_AUTH_PROVIDER"] = "mallss_nexus_route"
-    else:
-        current_llm.token_provider = None
-        os.environ["OPENAI_API_KEY"] = target_key
-        updates["OPENAI_API_KEY"] = target_key
-        if selected.env_key and target_key and not selected.is_local:
-            os.environ[selected.env_key] = target_key
-            updates[selected.env_key] = target_key
-    ProviderManager.update_env_file(updates, env_path)
+    current_llm.token_provider = oauth_client.get_access_token if oauth_client is not None else None
+
+    # Persist in the home directory, independent of cwd/.env selection. API keys
+    # remain only in the owner-only provider store, not duplicated into .env.
+    store.save_profile(
+        provider_id=selected.id,
+        name=selected.name,
+        api_base=config.API_BASE,
+        api_key=target_key,
+        model=config.MODEL,
+        is_local=selected.is_local,
+        protocol=selected.protocol,
+        auth_type=auth_type,
+        activate=True,
+    )
+    os.environ["NOLTHIRA_API_BASE"] = config.API_BASE
+    os.environ["NOLTHIRA_MODEL"] = config.MODEL
+    ProviderManager.update_env_file({
+        "NOLTHIRA_API_BASE": config.API_BASE,
+        "NOLTHIRA_MODEL": config.MODEL,
+    }, env_path)
 
     console.print(f"\n  [dim cyan]⠋ Handshaking with {selected.name}...[/dim cyan]")
     await asyncio.sleep(0.2)
     console.print(f"  [bold #22c55e]✔ Connected to {selected.name}![/bold #22c55e] [dim]({target_base})[/dim]\n")
 
-    # Prompt to pick a model now
-    prompt_model = (await session.prompt_async(f"  Browse & select a model for {selected.name} now? [Y/n] ❯ ", is_password=False)).strip().lower()
+    prompt_model = (await session.prompt_async(
+        f"  Browse & select a model for {selected.name} now? [Y/n] ❯ ", is_password=False
+    )).strip().lower()
     if prompt_model in ("", "y", "yes"):
         await interactive_select_model(session, current_llm, env_path, provider_override=selected)
+
 
 async def _run_arrow_key_model_picker(
     models: List[ModelInfo],
@@ -558,7 +601,11 @@ async def interactive_select_model(
     current_llm.model = selected_model_id
     os.environ["NOLTHIRA_MODEL"] = selected_model_id
 
-    # Persist to .env
+    # Persist this model under the active provider profile.
+    provider_store = ProviderConfigStore()
+    active_provider_id = provider_store.get_active_provider_id() or provider.id
+    provider_store.set_model(active_provider_id, selected_model_id)
+    os.environ["NOLTHIRA_MODEL"] = selected_model_id
     ProviderManager.update_env_file({"NOLTHIRA_MODEL": selected_model_id}, env_path)
 
     console.print(f"\n  [dim cyan]⠋ Activating model '{selected_model_id}' on {provider.name}...[/dim cyan]")

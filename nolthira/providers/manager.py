@@ -599,16 +599,48 @@ async def _probe_model_health(
 class ProviderManager:
     @staticmethod
     def list_providers() -> List[ProviderProfile]:
-        return list(PROVIDERS.values())
+        providers = list(PROVIDERS.values())
+        try:
+            from .store import ProviderConfigStore
+            for saved in ProviderConfigStore().list_custom_profiles():
+                providers.append(ProviderProfile(
+                    id=saved["id"],
+                    name=str(saved.get("name") or saved["id"]),
+                    default_base=str(saved.get("api_base") or ""),
+                    env_key="",
+                    description="Saved custom OpenAI-compatible router",
+                    is_local=bool(saved.get("is_local", False)),
+                    protocol=str(saved.get("protocol") or "openai-chat-completions"),
+                ))
+        except Exception:
+            pass
+        return providers
 
     @staticmethod
     def get_provider(provider_id: str) -> Optional[ProviderProfile]:
-        return PROVIDERS.get(provider_id.lower())
+        return next((p for p in ProviderManager.list_providers() if p.id == provider_id.lower()), None)
 
     @staticmethod
     def detect_active_provider(api_base: str) -> ProviderProfile:
-        base_lower = api_base.lower()
+        base_lower = api_base.lower().rstrip("/")
         host = (urlparse(api_base).hostname or "").lower()
+
+        # Recognize saved custom routers by their exact normalized endpoint.
+        try:
+            from .store import ProviderConfigStore
+            for saved in ProviderConfigStore().list_custom_profiles():
+                if str(saved.get("api_base") or "").rstrip("/").lower() == base_lower:
+                    return ProviderProfile(
+                        id=saved["id"],
+                        name=str(saved.get("name") or saved["id"]),
+                        default_base=str(saved.get("api_base") or ""),
+                        env_key="",
+                        description="Saved custom OpenAI-compatible router",
+                        is_local=bool(saved.get("is_local", False)),
+                        protocol=str(saved.get("protocol") or "openai-chat-completions"),
+                    )
+        except Exception:
+            pass
 
         # Match dedicated provider hostnames before falling back to legacy profiles.
         provider_hosts = (
@@ -752,27 +784,14 @@ class ProviderManager:
             stats["unchecked_count"] = len(models)
             return models, stats
 
-        # Collect candidate keys to authenticate against /models
+        # Never borrow credentials from a different provider during discovery.
         candidate_keys: List[str] = []
         if api_key and api_key != "your_api_key_here":
             candidate_keys.append(api_key)
-        for env_var in ("MALLSS_NEXUS_API_KEY", "NOLTHIRA_API_KEY", "OPENAI_API_KEY"):
-            val = os.getenv(env_var, "").strip()
-            if val and val != "your_api_key_here" and val not in candidate_keys:
-                candidate_keys.append(val)
-
-        # Also inspect config.ENV_PATH directly as extra fallback
-        try:
-            from dotenv import dotenv_values
-            if hasattr(config, "ENV_PATH") and config.ENV_PATH.exists():
-                file_vals = dotenv_values(config.ENV_PATH)
-                for k in ("OPENAI_API_KEY", "NOLTHIRA_API_KEY", "MALLSS_NEXUS_API_KEY"):
-                    v = (file_vals.get(k) or "").strip()
-                    if v and v != "your_api_key_here" and v not in candidate_keys:
-                        candidate_keys.append(v)
-        except Exception:
-            pass
-
+        if provider.env_key:
+            provider_env_key = os.getenv(provider.env_key, "").strip()
+            if provider_env_key and provider_env_key != "your_api_key_here" and provider_env_key not in candidate_keys:
+                candidate_keys.append(provider_env_key)
         if not candidate_keys:
             candidate_keys.append("")
 
