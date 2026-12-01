@@ -122,7 +122,7 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
             return (
                 "This desktop GUI action is unavailable in Termux. The Nolthira CLI, "
                 "terminal, providers, memory, and agent tools remain available. "
-                "For opening Android apps or links, use app_launch with Termux:API installed."
+                "For opening local files or URLs, use app_launch with termux-tools installed."
             )
 
         # ----------------------------------------------------
@@ -347,8 +347,8 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
                     opener = "termux-open-url" if "://" in target else "termux-open"
                     if not shutil.which(opener):
                         return (
-                            "Termux:API command was not found. Install the Termux:API Android app "
-                            "and run: pkg install termux-api"
+                            "Termux open commands were not found. Install the Termux tools package "
+                            "and run: pkg install termux-tools"
                         )
                     subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 elif sys.platform == "win32":
@@ -367,7 +367,7 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
         Tool(
             name="computer",
             description=(
-                "On Termux, open Android apps and links through Termux:API; desktop screenshot, "
+                "On Termux, open local files and URLs through termux-tools; desktop screenshot, "
                 "mouse, and keyboard automation are unavailable. On desktop systems, capture "
                 "screenshots with optional vision analysis, move/click/drag, scroll, type text, "
                 "trigger hotkeys, and launch applications."
