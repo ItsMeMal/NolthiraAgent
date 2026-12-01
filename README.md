@@ -86,7 +86,7 @@ The same POSIX installer detects Termux automatically. It installs the core agen
 > - **macOS:** `/Users/<username>/.nolthira/`
 > - **Termux:** `/data/data/com.termux/files/home/.nolthira/`
 
-**Termux capability note:** the CLI, terminal execution, AI providers, memory, orchestration, and other headless tools are supported. Desktop mouse/keyboard automation and screenshot capture are not available in a standard Termux session. Optional Android app and URL launching is available through Termux:API (`pkg install termux-api` plus the matching Android companion app).
+**Termux capability note:** the CLI, terminal execution, AI providers, memory, orchestration, and other headless tools are supported. Desktop mouse/keyboard automation and screenshot capture are not available in a standard Termux session. Optional local-file and URL opening is available through `termux-open` and `termux-open-url` from `termux-tools` (`pkg install termux-tools`). This does not provide desktop mouse, keyboard, or screen control.
 
 ---
 
