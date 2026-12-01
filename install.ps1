@@ -140,11 +140,15 @@ if (-not (Test-Path $venvPython)) {
 }
 
 # 6. Install dependencies
-Write-Host "  [..] Installing Nolthira dependencies (httpx, rich, prompt_toolkit, ddgs, pydantic, pyautogui, pillow)..." -ForegroundColor Cyan
+Write-Host "  [..] Installing Nolthira core and desktop dependencies..." -ForegroundColor Cyan
 $reqFile = Join-Path $engineDir "requirements.txt"
 & $venvPython -m pip install --quiet --upgrade pip
+if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip in the Nolthira virtual environment." }
 & $venvPython -m pip install --quiet -r $reqFile
-Write-Host "  [OK] Dependencies installed successfully." -ForegroundColor Green
+if ($LASTEXITCODE -ne 0) { throw "Failed to install Nolthira core dependencies." }
+& $venvPython -m pip install --quiet "$($engineDir)[desktop]"
+if ($LASTEXITCODE -ne 0) { throw "Failed to install Nolthira desktop GUI dependencies." }
+Write-Host "  [OK] Core and desktop dependencies installed successfully." -ForegroundColor Green
 
 # Verify the engine package can actually be imported before reporting success.
 $previousPythonPath = $env:PYTHONPATH
