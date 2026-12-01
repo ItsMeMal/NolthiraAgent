@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -36,6 +38,32 @@ def _error_message(payload: Any) -> str:
             return error
         return str(payload.get("message") or "OAuth request failed")
     return "OAuth request failed"
+
+
+IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+
+
+def _open_authorization_url(url: str) -> bool:
+    """Open the OAuth page with Android intents on Termux, or the system browser elsewhere."""
+    if IS_TERMUX:
+        opener = shutil.which("termux-open-url")
+        if opener:
+            try:
+                result = subprocess.run(
+                    [opener, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+                return result.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        return False
+    try:
+        return bool(webbrowser.open(url, 2))
+    except Exception:
+        return False
 
 
 class NexusRouteOAuth:
@@ -162,7 +190,7 @@ class NexusRouteOAuth:
         })
         authorize_url = self.base_url + "/auth/oauth/authorize?" + query
         try:
-            opened = await asyncio.to_thread(webbrowser.open, authorize_url, 2)
+            opened = await asyncio.to_thread(_open_authorization_url, authorize_url)
             if not opened:
                 print("Open this Mallss Nexus Route authorization URL in your browser:")
                 print(authorize_url)
