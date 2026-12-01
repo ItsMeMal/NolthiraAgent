@@ -461,9 +461,7 @@ async def interactive_manage_custom_providers(
             api_base=base,
             api_key=key_value,
         )
-        if store.get_active_provider_id() == updated["id"] or (
-            updated["id"] != selected.id and store.get_active_provider_id() == updated["id"]
-        ):
+        if store.get_active_provider_id() == updated["id"]:
             config.API_BASE = updated["api_base"]
             config.API_KEY = updated["api_key"]
             config.MODEL = str(updated.get("model") or "")
@@ -722,9 +720,9 @@ async def interactive_select_model(
             except Exception as exc:
                 console.print(f"  [yellow]Could not refresh account session for {provider.name}: {exc}[/yellow]")
                 continue
-        elif not key and provider.env_key:
+        if not key and provider.env_key:
             key = os.getenv(provider.env_key, "").strip()
-        elif not key and is_active:
+        if not key and is_active:
             key = str(config.API_KEY or "").strip()
 
         is_local = bool((saved or {}).get("is_local", provider.is_local))
