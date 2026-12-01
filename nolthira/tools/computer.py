@@ -5,10 +5,13 @@ import base64
 import mimetypes
 import platform
 import subprocess
+import shutil
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from .base import Tool
 from ..config import Config
+
+IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
 
 # Optional PyAutoGUI import with safe fallbacks
 try:
@@ -114,6 +117,13 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
     ) -> str:
         """Perform GUI automation actions on the computer (screenshot, click, move, type, hotkey, scroll, launch)."""
         act = action.strip().lower()
+
+        if IS_TERMUX and act not in ("app_launch", "open_app"):
+            return (
+                "This desktop GUI action is unavailable in Termux. The Nolthira CLI, "
+                "terminal, providers, memory, and agent tools remain available. "
+                "For opening Android apps or links, use app_launch with Termux:API installed."
+            )
 
         # ----------------------------------------------------
         # 1. SCREENSHOT
@@ -333,7 +343,15 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
                 return f"Security Error: Command '{target}' is blocked from GUI application launcher."
 
             try:
-                if sys.platform == "win32":
+                if IS_TERMUX:
+                    opener = "termux-open-url" if "://" in target else "termux-open"
+                    if not shutil.which(opener):
+                        return (
+                            "Termux:API command was not found. Install the Termux:API Android app "
+                            "and run: pkg install termux-api"
+                        )
+                    subprocess.Popen([opener, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif sys.platform == "win32":
                     subprocess.Popen(target, shell=True)
                 elif sys.platform == "darwin":
                     subprocess.Popen(["open", target])
@@ -348,7 +366,16 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
     return [
         Tool(
             name="computer",
-            description="Control and automate the computer GUI: capture screenshots with optional vision analysis, move the mouse cursor, click buttons, drag, scroll, type text, trigger keyboard hotkeys, and launch desktop applications.",
+            description=(
+                "On Termux, open Android apps and links through Termux:API; desktop screenshot, "
+                "mouse, and keyboard automation are unavailable. On desktop systems, capture "
+                "screenshots with optional vision analysis, move/click/drag, scroll, type text, "
+                "trigger hotkeys, and launch applications."
+                if IS_TERMUX else
+                "Control and automate the desktop GUI: capture screenshots with optional vision analysis, "
+                "move the mouse cursor, click buttons, drag, scroll, type text, trigger keyboard hotkeys, "
+                "and launch desktop applications."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
