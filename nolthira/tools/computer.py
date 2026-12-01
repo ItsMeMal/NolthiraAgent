@@ -345,11 +345,14 @@ def get_computer_tools(llm_client: Optional[Any] = None) -> List[Tool]:
             try:
                 if IS_TERMUX:
                     is_url = "://" in target
-                    if not is_url and not Path(target).expanduser().exists():
-                        return (
-                            "Termux can open URLs and existing local files, but cannot launch Android "
-                            "apps by display name. Provide a URL or a valid file path."
-                        )
+                    if not is_url:
+                        local_path = Path(target).expanduser()
+                        if not local_path.exists():
+                            return (
+                                "Termux can open URLs and existing local files, but cannot launch Android "
+                                "apps by display name. Provide a URL or a valid file path."
+                            )
+                        target = str(local_path)
                     opener = "termux-open-url" if is_url else "termux-open"
                     if not shutil.which(opener):
                         return (
