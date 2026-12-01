@@ -1,7 +1,8 @@
 """Persistent, isolated provider profiles for Nolthira.
 
-Credentials live in ~/.nolthira/providers.json with owner-only permissions.
-The active profile is independent of the current working directory and .env file.
+Credentials live in ~/.nolthira/providers.json. Writes are atomic and the file
+is restricted to the owner on POSIX systems. Corrupt stores are quarantined
+instead of silently replaced.
 """
 from __future__ import annotations
 
@@ -10,12 +11,18 @@ import json
 import os
 import re
 import tempfile
+import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config import NOLTHIRA_HOME
 
 DEFAULT_PROVIDER_STORE_PATH = NOLTHIRA_HOME / "providers.json"
+
+
+class ProviderStoreError(RuntimeError):
+    """Raised when the provider store cannot be read safely."""
 
 
 def custom_provider_id(name: str, api_base: str) -> str:
@@ -35,18 +42,43 @@ class ProviderConfigStore:
     def _empty() -> Dict[str, Any]:
         return {"version": 1, "active_provider_id": None, "providers": {}}
 
+    def _quarantine_corrupt_file(self, reason: str) -> Dict[str, Any]:
+        backup = self.path.with_name(f"{self.path.name}.corrupt-{time.time_ns()}")
+        try:
+            self.path.replace(backup)
+        except OSError as exc:
+            raise ProviderStoreError(
+                f"Provider store is invalid and could not be backed up: {self.path}"
+            ) from exc
+        warnings.warn(
+            f"Invalid provider store was preserved at {backup} ({reason}). A fresh store will be created.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return self._empty()
+
     def _read(self) -> Dict[str, Any]:
         try:
-            value = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(value, dict):
-                return self._empty()
-            if not isinstance(value.get("providers"), dict):
-                value["providers"] = {}
-            value.setdefault("version", 1)
-            value.setdefault("active_provider_id", None)
-            return value
-        except (OSError, ValueError, TypeError):
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return self._empty()
+        except OSError as exc:
+            raise ProviderStoreError(f"Cannot read provider store: {self.path}") from exc
+
+        try:
+            value = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            return self._quarantine_corrupt_file(str(exc))
+
+        if not isinstance(value, dict) or not isinstance(value.get("providers"), dict):
+            return self._quarantine_corrupt_file("unexpected JSON structure")
+
+        value.setdefault("version", 1)
+        value.setdefault("active_provider_id", None)
+        active_id = value.get("active_provider_id")
+        if active_id and active_id not in value["providers"]:
+            value["active_provider_id"] = None
+        return value
 
     def _write(self, value: Dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +162,50 @@ class ProviderConfigStore:
             data["active_provider_id"] = provider_id
         self._write(data)
         return dict(profile, id=provider_id)
+
+    def update_custom_profile(
+        self,
+        provider_id: str,
+        *,
+        name: Optional[str] = None,
+        api_base: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update a custom router and preserve its model/credentials when omitted."""
+        data = self._read()
+        previous = data["providers"].get(provider_id)
+        if not provider_id.startswith("custom_") or not isinstance(previous, dict):
+            raise ValueError("Custom provider profile was not found.")
+        new_name = str(name if name is not None else previous.get("name") or provider_id).strip()
+        new_base = str(api_base if api_base is not None else previous.get("api_base") or "").strip().rstrip("/")
+        if not new_name or not new_base:
+            raise ValueError("Provider name and API Base URL are required.")
+        new_id = custom_provider_id(new_name, new_base)
+        if new_id != provider_id and new_id in data["providers"]:
+            raise ValueError("A provider with this name and endpoint already exists.")
+        updated = dict(previous)
+        updated.update({
+            "name": new_name,
+            "api_base": new_base,
+            "api_key": str(api_key).strip() if api_key is not None else str(previous.get("api_key") or ""),
+        })
+        if new_id != provider_id:
+            del data["providers"][provider_id]
+        data["providers"][new_id] = updated
+        if data.get("active_provider_id") == provider_id:
+            data["active_provider_id"] = new_id
+        self._write(data)
+        return dict(updated, id=new_id)
+
+    def delete_custom_profile(self, provider_id: str) -> None:
+        """Delete a non-active custom router; active profiles must be switched first."""
+        data = self._read()
+        if not provider_id.startswith("custom_") or provider_id not in data["providers"]:
+            raise ValueError("Custom provider profile was not found.")
+        if data.get("active_provider_id") == provider_id:
+            raise ValueError("Switch to another provider before deleting the active router.")
+        del data["providers"][provider_id]
+        self._write(data)
 
     def set_model(self, provider_id: str, model: str) -> None:
         data = self._read()

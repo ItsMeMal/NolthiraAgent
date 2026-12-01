@@ -72,6 +72,45 @@ class ProviderConfigStoreTests(unittest.TestCase):
             ProviderConfigStore(path).save_profile("openai", "OpenAI", "https://api.openai.com/v1", "secret")
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_corrupt_store_is_quarantined_before_new_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            path.write_text("{broken json", encoding="utf-8")
+            store = ProviderConfigStore(path)
+            store.save_profile("openai", "OpenAI", "https://api.openai.com/v1", "new-key")
+            backups = list(Path(tmp).glob("providers.json.corrupt-*"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), "{broken json")
+            self.assertEqual(store.get_profile("openai")["api_key"], "new-key")
+
+    def test_custom_profile_can_be_edited_without_losing_model_or_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "providers.json"
+            store = ProviderConfigStore(path)
+            original_id = custom_provider_id("Router A", "https://a.example/v1")
+            store.save_profile(original_id, "Router A", "https://a.example/v1", "secret", "model-a")
+            updated = store.update_custom_profile(
+                original_id, name="Router B", api_base="https://b.example/v1"
+            )
+            self.assertNotEqual(updated["id"], original_id)
+            self.assertEqual(updated["name"], "Router B")
+            self.assertEqual(updated["api_key"], "secret")
+            self.assertEqual(updated["model"], "model-a")
+            self.assertEqual(store.get_active_provider_id(), updated["id"])
+            self.assertIsNone(store.get_profile(original_id))
+
+    def test_active_custom_profile_cannot_be_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProviderConfigStore(Path(tmp) / "providers.json")
+            provider_id = custom_provider_id("Active Router", "https://active.example/v1")
+            store.save_profile(provider_id, "Active Router", "https://active.example/v1", "secret")
+            with self.assertRaises(ValueError):
+                store.delete_custom_profile(provider_id)
+            self.assertIsNotNone(store.get_profile(provider_id))
+            store.save_profile("openai", "OpenAI", "https://api.openai.com/v1", "openai-key")
+            store.delete_custom_profile(provider_id)
+            self.assertIsNone(store.get_profile(provider_id))
+
 
 if __name__ == "__main__":
     unittest.main()

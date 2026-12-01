@@ -291,12 +291,16 @@ async def main_async():
         initial_provider_id = initial_provider.id
         if initial_provider_id == "custom":
             initial_provider_id = custom_provider_id(initial_provider.name, config.API_BASE)
+        # Import only a credential explicitly scoped to the detected provider.
+        # Generic NOLTHIRA_API_KEY / OPENAI_API_KEY values may belong to another
+        # router and must never be silently copied into this profile.
         initial_key = ""
-        if initial_provider.id != "mallss_nexus_route":
-            initial_key = (
-                os.getenv(initial_provider.env_key, "").strip()
-                if initial_provider.env_key else ""
-            ) or str(config.API_KEY or "").strip()
+        if initial_provider.id == "mallss_nexus_route":
+            initial_key = ""
+        elif initial_provider.is_local:
+            initial_key = "ollama"
+        elif initial_provider.env_key:
+            initial_key = os.getenv(initial_provider.env_key, "").strip()
         provider_store.save_profile(
             provider_id=initial_provider_id,
             name=initial_provider.name,
@@ -817,7 +821,15 @@ async def main_async():
                     ui_controller.update_model(llm.model)
                     continue
                 elif cmd in ("/provider", "/providers", "/connect"):
-                    await interactive_select_provider(session, llm, env_path)
+                    provider_parts = text.strip().split(maxsplit=1)
+                    provider_action = provider_parts[1].strip().lower() if len(provider_parts) > 1 else ""
+                    if provider_action in ("add", "edit", "test", "remove", "delete", "manage"):
+                        from .ui.interactive import interactive_manage_custom_providers
+                        await interactive_manage_custom_providers(
+                            session, llm, env_path, action=provider_action
+                        )
+                    else:
+                        await interactive_select_provider(session, llm, env_path)
                     ui_controller.update_model(llm.model)
                     continue
                 elif cmd in ("/tools", "/tool"):

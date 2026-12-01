@@ -28,7 +28,7 @@ SLASH_COMMANDS = [
     ("/queue", "Inspect or clear queued follow-up prompts (/queue [clear])", "Runtime"),
     ("/models", "Select or search AI models (interactive arrow-key menu)", "Models"),
     ("/model", "Alias for /models", "Models"),
-    ("/provider", "Select or switch router / provider (interactive arrow-key menu)", "Provider"),
+    ("/provider", "Select, add, edit, test, or remove provider profiles", "Provider"),
     ("/connect", "Alias for /provider", "Provider"),
     ("/tokens", "Show last request/session token usage and context remaining", "Utility"),
     ("/usage", "Alias for /tokens", "Utility"),
@@ -299,10 +299,12 @@ async def interactive_select_provider(session: PromptSession, current_llm, env_p
                 target_key = new_key
         auth_type = "api_key"
 
-    target_model = str((saved_profile or {}).get("model") or config.MODEL or "").strip()
+    target_model = str((saved_profile or {}).get("model") or "").strip()
+    if not target_model and selected.curated_models:
+        target_model = selected.curated_models[0].id
     config.API_BASE = target_base.rstrip("/")
     config.API_KEY = target_key
-    config.MODEL = target_model or config.MODEL
+    config.MODEL = target_model
     current_llm.api_base = config.API_BASE
     current_llm.api_key = target_key
     current_llm.model = config.MODEL
@@ -333,12 +335,183 @@ async def interactive_select_provider(session: PromptSession, current_llm, env_p
     await asyncio.sleep(0.2)
     console.print(f"  [bold #22c55e]✔ Connected to {selected.name}![/bold #22c55e] [dim]({target_base})[/dim]\n")
 
-    prompt_model = (await session.prompt_async(
-        f"  Browse & select a model for {selected.name} now? [Y/n] ❯ ", is_password=False
-    )).strip().lower()
-    if prompt_model in ("", "y", "yes"):
+    if not target_model:
+        console.print("  [yellow]This provider has no saved model yet; choose one before sending a request.[/yellow]\n")
         await interactive_select_model(session, current_llm, env_path, provider_override=selected)
+    else:
+        prompt_model = (await session.prompt_async(
+            f"  Browse & select a model for {selected.name} now? [Y/n] ❯ ", is_password=False
+        )).strip().lower()
+        if prompt_model in ("", "y", "yes"):
+            await interactive_select_model(session, current_llm, env_path, provider_override=selected)
 
+
+
+async def interactive_manage_custom_providers(
+    session: PromptSession,
+    current_llm,
+    env_path: Path,
+    action: str = "manage",
+):
+    """Add, edit, test, and remove saved custom router profiles."""
+    import httpx
+    from ..providers.store import custom_provider_id
+
+    store = ProviderConfigStore()
+    action = (action or "manage").lower()
+    if action == "manage":
+        action = (await session.prompt_async(
+            "  Custom routers: [a]dd / [e]dit / [t]est / [r]emove / [q]uit ❯ ",
+            is_password=False,
+        )).strip().lower()
+        action = {"a": "add", "e": "edit", "t": "test", "r": "remove", "q": "quit"}.get(action, action)
+
+    if action in ("quit", "q", ""):
+        return
+
+    if action == "add":
+        name = (await session.prompt_async("  Provider name ❯ ", is_password=False)).strip()
+        base = (await session.prompt_async("  API Base URL ❯ ", is_password=False)).strip()
+        parsed = urlparse(base)
+        if not name or parsed.scheme not in ("http", "https") or not parsed.netloc:
+            console.print("  [red]A provider name and valid HTTP(S) API Base URL are required.[/red]\n")
+            return
+        provider_id = custom_provider_id(name, base)
+        if store.get_profile(provider_id):
+            console.print("  [yellow]That custom provider already exists. Use /provider edit.[/yellow]\n")
+            return
+        try:
+            key = (await session.prompt_async("  API Key (optional) ❯ ", is_password=True)).strip()
+        finally:
+            session.is_password = False
+        store.save_profile(
+            provider_id=provider_id,
+            name=name,
+            api_base=base,
+            api_key=key,
+            model="",
+            protocol="openai-chat-completions",
+            activate=False,
+        )
+        console.print(f"  [green]✔ Saved custom provider: {name}[/green] [dim]({provider_id})[/dim]\n")
+        return
+
+    profiles = store.list_custom_profiles()
+    if not profiles:
+        console.print("  [dim]No saved custom routers. Use /provider add to create one.[/dim]\n")
+        return
+
+    choices = [
+        ProviderProfile(
+            id=item["id"],
+            name=str(item.get("name") or item["id"]),
+            default_base=str(item.get("api_base") or ""),
+            env_key="",
+            description="Saved custom router",
+            is_local=bool(item.get("is_local", False)),
+            protocol=str(item.get("protocol") or "openai-chat-completions"),
+        )
+        for item in profiles
+    ]
+    selected = await _run_arrow_key_provider_picker(choices, store.get_active_provider_id() or "")
+    if not selected:
+        console.print("  [dim]Provider management cancelled.[/dim]\n")
+        return
+
+    profile = store.get_profile(selected.id) or {}
+    if action in ("remove", "delete", "rm"):
+        if store.get_active_provider_id() == selected.id:
+            console.print("  [yellow]Switch to another provider before removing the active router.[/yellow]\n")
+            return
+        confirm = (await session.prompt_async(
+            f"  Type DELETE to permanently remove {selected.name} ❯ ",
+            is_password=False,
+        )).strip()
+        if confirm != "DELETE":
+            console.print("  [dim]Removal cancelled.[/dim]\n")
+            return
+        store.delete_custom_profile(selected.id)
+        console.print(f"  [green]✔ Removed custom provider: {selected.name}[/green]\n")
+        return
+
+    if action == "edit":
+        name = (await session.prompt_async(
+            f"  Provider name [{profile.get('name', selected.name)}] ❯ ",
+            is_password=False,
+        )).strip() or str(profile.get("name") or selected.name)
+        base = (await session.prompt_async(
+            f"  API Base URL [{profile.get('api_base', selected.default_base)}] ❯ ",
+            is_password=False,
+        )).strip() or str(profile.get("api_base") or selected.default_base)
+        parsed = urlparse(base)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            console.print("  [red]A valid HTTP(S) API Base URL is required.[/red]\n")
+            return
+        try:
+            key_input = (await session.prompt_async(
+                "  New API Key (Enter keeps current, !clear removes) ❯ ",
+                is_password=True,
+            )).strip()
+        finally:
+            session.is_password = False
+        key_value = "" if key_input == "!clear" else (key_input or None)
+        updated = store.update_custom_profile(
+            selected.id,
+            name=name,
+            api_base=base,
+            api_key=key_value,
+        )
+        if store.get_active_provider_id() == updated["id"] or (
+            updated["id"] != selected.id and store.get_active_provider_id() == updated["id"]
+        ):
+            config.API_BASE = updated["api_base"]
+            config.API_KEY = updated["api_key"]
+            config.MODEL = str(updated.get("model") or "")
+            current_llm.api_base = config.API_BASE
+            current_llm.api_key = config.API_KEY
+            current_llm.model = config.MODEL
+            current_llm.token_provider = None
+            os.environ["NOLTHIRA_API_BASE"] = config.API_BASE
+            os.environ["NOLTHIRA_MODEL"] = config.MODEL
+            ProviderManager.update_env_file({
+                "NOLTHIRA_API_BASE": config.API_BASE,
+                "NOLTHIRA_MODEL": config.MODEL,
+            }, env_path)
+        console.print(f"  [green]✔ Updated custom provider: {updated['name']}[/green]\n")
+        return
+
+    if action == "test":
+        key = str(profile.get("api_key") or "")
+        if not key:
+            try:
+                key = (await session.prompt_async(
+                    "  API Key for one-time connection test (Enter for unauthenticated) ❯ ",
+                    is_password=True,
+                )).strip()
+            finally:
+                session.is_password = False
+        headers = {"Accept": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        endpoint = str(profile.get("api_base") or "").rstrip("/") + "/models"
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                response = await client.get(endpoint, headers=headers)
+            if response.status_code == 200:
+                payload = response.json()
+                items = payload if isinstance(payload, list) else (
+                    payload.get("data") or payload.get("models") or []
+                    if isinstance(payload, dict) else []
+                )
+                count = len(items) if isinstance(items, list) else 0
+                console.print(f"  [green]✔ Connection successful: HTTP 200 · {count} models returned.[/green]\n")
+            else:
+                console.print(f"  [red]Connection failed: HTTP {response.status_code}.[/red] [dim]{response.text[:240]}[/dim]\n")
+        except Exception as exc:
+            console.print(f"  [red]Connection test failed:[/red] {type(exc).__name__}: {exc}\n")
+        return
+
+    console.print("  [yellow]Unknown provider action. Use /provider add|edit|test|remove|manage.[/yellow]\n")
 
 async def _run_arrow_key_model_picker(
     models: List[ModelInfo],
@@ -364,7 +537,7 @@ async def _run_arrow_key_model_picker(
         q = filter_text[0].lower().strip()
         if not q:
             return models
-        return [m for m in models if q in m.id.lower() or q in m.tag.lower() or q in m.status.lower()]
+        return [m for m in models if q in m.id.lower() or q in (m.name or "").lower() or q in m.tag.lower() or q in m.status.lower()]
 
     kb = KeyBindings()
 
@@ -471,7 +644,7 @@ async def _run_arrow_key_model_picker(
                 health_label = "○ Belum dicek"
             status_str = f"{health_label} ← in use" if is_active else health_label
             tag_str = f"[{m.tag}]"
-            row_str = f"{prefix}{m.id:<40} {tag_str:<15} {m.context:<7} {status_str}\n"
+            display_name = (m.name or m.id)[:40]\n            row_str = f"{prefix}{display_name:<40} {tag_str:<15} {m.context:<7} {status_str}\\n"
             lines.append((line_style, row_str))
 
         hint_base = "↑/↓ move • type to filter • Ctrl+R re-check • Enter select • Esc cancel"
@@ -512,105 +685,209 @@ async def interactive_select_model(
     provider_override: Optional[ProviderProfile] = None,
     force_check: bool = False,
 ):
-    """Interactive model selector with live health check (aktif / belum dicek / down excluded)."""
-    provider = provider_override or ProviderManager.detect_active_provider(config.API_BASE)
+    """Browse models across every connected provider and activate the owner on selection."""
+    store = ProviderConfigStore()
+    active_profile = store.get_active_profile()
+    active_provider_id = (
+        active_profile.get("id") if active_profile
+        else ProviderManager.detect_active_provider(config.API_BASE).id
+    )
+    providers = [provider_override] if provider_override else ProviderManager.list_providers()
+    targets: List[Dict[str, Any]] = []
 
-    if getattr(current_llm, "token_provider", None) is not None:
-        try:
-            config.API_KEY = await current_llm.token_provider()
-            current_llm.api_key = config.API_KEY
-        except Exception as exc:
-            console.print(f"  [bold yellow]⚠ Account session expired:[/bold yellow] {exc}")
-            console.print("  [dim]Use /provider to sign in again.\n[/dim]")
-            return
+    for provider in providers:
+        if not provider or provider.id == "custom":
+            continue
+        saved = store.get_profile(provider.id)
+        is_active = provider.id == active_provider_id
+        base = str((saved or {}).get("api_base") or (config.API_BASE if is_active else provider.default_base) or "").strip()
+        if not base:
+            continue
 
-    # Check if provider is connected and authenticated before listing models
-    is_connected = True
-    if not provider.is_local:
-        if not config.API_KEY or config.API_KEY == "your_api_key_here":
-            is_connected = False
+        auth_type = str((saved or {}).get("auth_type") or "api_key")
+        key = str((saved or {}).get("api_key") or "").strip()
+        oauth_client = None
 
-    if not is_connected:
-        console.print(f"\n  [bold yellow]⚠ Provider Not Connected:[/bold yellow] [bold #f59e0b]{provider.name}[/bold #f59e0b]")
-        console.print(f"  [dim]Active Endpoint:[/dim] [white]{config.API_BASE}[/white]")
-        console.print("  [dim]No API key is configured for this router/provider yet.[/dim]")
-        console.print("  [dim]Please connect and authenticate your provider before browsing models.[/dim]\n")
+        if auth_type == "oauth" or (is_active and getattr(current_llm, "token_provider", None) is not None):
+            oauth_client = NexusRouteOAuth()
+            try:
+                if is_active and getattr(current_llm, "token_provider", None) is not None:
+                    key = await current_llm.token_provider()
+                elif oauth_client.has_session():
+                    key = await oauth_client.get_access_token()
+                else:
+                    continue
+                auth_type = "oauth"
+            except Exception as exc:
+                console.print(f"  [yellow]Could not refresh account session for {provider.name}: {exc}[/yellow]")
+                continue
+        elif not key and provider.env_key:
+            key = os.getenv(provider.env_key, "").strip()
+        elif not key and is_active:
+            key = str(config.API_KEY or "").strip()
 
-        prompt_connect = (await session.prompt_async(f"  Connect to {provider.name} now? [Y/n] ❯ ", is_password=False)).strip().lower()
-        if prompt_connect in ("", "y", "yes"):
-            await interactive_select_provider(session, current_llm, env_path)
-            provider = ProviderManager.detect_active_provider(config.API_BASE)
-            if not provider.is_local and (not config.API_KEY or config.API_KEY == "your_api_key_here"):
-                return
-        else:
-            console.print("  [dim]Model selection aborted. Use /provider to connect when ready.[/dim]\n")
-            return
+        is_local = bool((saved or {}).get("is_local", provider.is_local))
+        if is_local:
+            key = key or "ollama"
+        elif not key:
+            continue
 
-    console.print(f"\n  [bold #00ffd7]◈ Active Provider:[/bold #00ffd7] [bold #f59e0b]{provider.name}[/bold #f59e0b] [dim]({config.API_BASE})[/dim]")
+        targets.append({
+            "provider": provider,
+            "profile": saved,
+            "api_base": base.rstrip("/"),
+            "api_key": key,
+            "auth_type": auth_type,
+            "oauth_client": oauth_client,
+            "is_active": is_active,
+        })
+
+    if not targets:
+        console.print("\n  [yellow]No connected provider profiles are available for model discovery.[/yellow]")
+        console.print("  [dim]Use /provider to connect a provider, or /provider add to save a custom router.[/dim]\n")
+        return
 
     force = force_check
     while True:
-        status_msg = (
-            f"[bold cyan]  Re-checking model health from {provider.name}...[/bold cyan]"
-            if force else
-            f"[bold cyan]  Fetching & checking live model health from {provider.name}...[/bold cyan]"
-        )
-        with console.status(status_msg):
-            models, health_stats = await ProviderManager.get_models_with_health(
-                provider,
-                api_key=config.API_KEY,
-                api_base=config.API_BASE,
-                check_health=True,
-                force_refresh=force,
+        with console.status(
+            "[bold cyan]  Discovering models across connected providers...[/bold cyan]"
+        ):
+            semaphore = asyncio.Semaphore(4)
+
+            async def _load_models(target: Dict[str, Any]):
+                async with semaphore:
+                    provider = target["provider"]
+                    models, stats = await ProviderManager.get_models_with_health(
+                        provider,
+                        api_key=target["api_key"],
+                        api_base=target["api_base"],
+                        check_health=force,
+                        force_refresh=force,
+                    )
+                    return target, models, stats
+
+            results = await asyncio.gather(
+                *[_load_models(target) for target in targets],
+                return_exceptions=True,
             )
 
-        down_cnt = int(health_stats.get("down_excluded", 0))
-        if down_cnt > 0:
-            down_preview = ", ".join(health_stats.get("down_models", [])[:4])
-            more = f" (+{down_cnt - 4} more)" if down_cnt > 4 else ""
-            console.print(
-                f"  [dim red]✖ Excluded {down_cnt} down/mati model(s):[/dim red] [dim]{down_preview}{more} (auto re-check tomorrow)[/dim]"
-            )
+        choices: List[ModelInfo] = []
+        choices_by_key: Dict[str, Dict[str, Any]] = {}
+        down_total = 0
+        for result in results:
+            if isinstance(result, Exception):
+                continue
+            target, models, stats = result
+            provider = target["provider"]
+            profile = target["profile"] or {}
+            down_total += int(stats.get("down_excluded", 0))
 
-        if not models:
-            console.print("  [bold red]✖ No active models available today from this provider (all returned down).[/bold red]")
-            console.print("  [dim]Run `/models check` to force re-check or check again tomorrow.[/dim]\n")
+            usable = []
+            for model in models:
+                # Do not let a failed inactive router inherit the current router's fallback model.
+                if model.id == "default-model":
+                    continue
+                if (
+                    not target["is_active"]
+                    and model.id == config.MODEL
+                    and model.description == "Current active model"
+                ):
+                    continue
+                usable.append(model)
+
+            saved_model = str(profile.get("model") or "")
+            if saved_model and not any(item.id == saved_model for item in usable):
+                usable.append(ModelInfo(
+                    id=saved_model,
+                    name=saved_model,
+                    tag="Saved",
+                    context="Auto",
+                    description="Previously saved model for this provider",
+                    status="unchecked",
+                ))
+
+            for model in usable:
+                choice_key = f"{provider.id}::{model.id}"
+                choices_by_key[choice_key] = {
+                    **target,
+                    "model": model,
+                }
+                choices.append(ModelInfo(
+                    id=choice_key,
+                    name=f"{model.id} [{provider.name}]",
+                    tag=model.tag,
+                    context=model.context,
+                    description=model.description,
+                    status=model.status,
+                    status_reason=model.status_reason,
+                ))
+
+        if not choices:
+            console.print("\n  [red]No models could be discovered from the connected providers.[/red]")
+            console.print("  [dim]Check provider credentials/endpoints with /provider test, then run /model check.[/dim]\n")
             return
 
-        active_model = config.MODEL
-        try:
-            selected_model_id = await _run_arrow_key_model_picker(models, active_model, provider.name, health_stats)
-        except Exception:
-            selected_model_id = None
-
-        if selected_model_id == "__REFRESH__":
+        active_choice = f"{active_provider_id}::{config.MODEL}"
+        selected_key = await _run_arrow_key_model_picker(
+            choices,
+            active_choice,
+            "all connected providers",
+            {"active_count": sum(1 for item in choices if item.status == "active"),
+             "unchecked_count": sum(1 for item in choices if item.status != "active"),
+             "down_excluded": down_total},
+        )
+        if selected_key == "__REFRESH__":
             force = True
             continue
         break
 
-    if not selected_model_id:
-        console.print("  [dim]Kept current active model.[/dim]\n")
+    if not selected_key:
+        console.print("  [dim]Kept current provider and model.[/dim]\n")
         return
 
-    selected_info = next((item for item in models if item.id == selected_model_id), None)
-    # ModelInfo.context originates from provider metadata; Auto/unknown resets to 0.
-    current_llm.context_window = parse_context_window_tokens(selected_info.context) if selected_info else 0
+    selected = choices_by_key.get(selected_key)
+    if not selected:
+        console.print("  [red]Selected model/provider entry is no longer available.[/red]\n")
+        return
 
-    # Update runtime config & LLM
-    config.MODEL = selected_model_id
-    current_llm.model = selected_model_id
-    os.environ["NOLTHIRA_MODEL"] = selected_model_id
+    provider = selected["provider"]
+    model = selected["model"]
+    auth_type = selected["auth_type"]
+    api_key = selected["api_key"]
+    api_base = selected["api_base"]
+    oauth_client = selected["oauth_client"]
 
-    # Persist this model under the active provider profile.
-    provider_store = ProviderConfigStore()
-    active_provider_id = provider_store.get_active_provider_id() or provider.id
-    provider_store.set_model(active_provider_id, selected_model_id)
-    os.environ["NOLTHIRA_MODEL"] = selected_model_id
-    ProviderManager.update_env_file({"NOLTHIRA_MODEL": selected_model_id}, env_path)
+    config.API_BASE = api_base
+    config.API_KEY = "" if auth_type == "oauth" else api_key
+    config.MODEL = model.id
+    current_llm.api_base = api_base
+    current_llm.api_key = "" if auth_type == "oauth" else api_key
+    current_llm.model = model.id
+    current_llm.token_provider = oauth_client.get_access_token if auth_type == "oauth" and oauth_client else None
+    current_llm.context_window = parse_context_window_tokens(model.context)
 
-    console.print(f"\n  [dim cyan]⠋ Activating model '{selected_model_id}' on {provider.name}...[/dim cyan]")
-    await asyncio.sleep(0.2)
-    console.print(f"  [bold #22c55e]✔ Model switched to:[/bold #22c55e] [bold #00ffd7]{selected_model_id}[/bold #00ffd7] [dim](Router: {provider.name} · saved to .env)[/dim]\n")
+    store.save_profile(
+        provider_id=provider.id,
+        name=provider.name,
+        api_base=api_base,
+        api_key="" if auth_type == "oauth" else api_key,
+        model=model.id,
+        is_local=provider.is_local,
+        protocol=provider.protocol,
+        auth_type=auth_type,
+        activate=True,
+    )
+    os.environ["NOLTHIRA_API_BASE"] = api_base
+    os.environ["NOLTHIRA_MODEL"] = model.id
+    ProviderManager.update_env_file({
+        "NOLTHIRA_API_BASE": api_base,
+        "NOLTHIRA_MODEL": model.id,
+    }, env_path)
+
+    console.print(
+        f"\n  [bold #22c55e]✔ Model switched to:[/bold #22c55e] [bold #00ffd7]{model.id}[/bold #00ffd7]"
+        f" [dim](Provider: {provider.name})[/dim]\n"
+    )
 
 async def _run_arrow_key_session_picker(sessions: List[Dict[str, Any]], active_id: str) -> Optional[str]:
     """Interactive arrow-key selector for past sessions."""
