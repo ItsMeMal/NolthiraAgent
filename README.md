@@ -70,10 +70,23 @@ irm https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | bash
 ```
 
+### Android (Termux)
+Install Termux from a supported distribution, then run:
+```bash
+pkg update
+pkg install -y python git curl
+curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | bash
+```
+
+The same POSIX installer detects Termux automatically. It installs the core agent into an isolated virtual environment under `~/.nolthira`, registers the `nolthira` command in Termux's `$PREFIX/bin`, and skips desktop-only GUI dependencies. The first install may compile a native Python dependency; the installer adds the required Termux build tools and retries once if needed.
+
 > **Home Directory Layout:**
 > - **Windows:** `C:\Users\<username>\.nolthira\`
 > - **Linux:** `/home/<username>/.nolthira/` (or `/root/.nolthira/`)
 > - **macOS:** `/Users/<username>/.nolthira/`
+> - **Termux:** `/data/data/com.termux/files/home/.nolthira/`
+
+**Termux capability note:** the CLI, terminal execution, AI providers, memory, orchestration, and other headless tools are supported. Desktop mouse/keyboard automation and screenshot capture are not available in a standard Termux session. Optional Android app and URL launching is available through Termux:API (`pkg install termux-api` plus the matching Android companion app).
 
 ---
 
