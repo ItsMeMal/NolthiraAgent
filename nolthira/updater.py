@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -226,20 +227,36 @@ async def perform_update(console: Any) -> bool:
             else config.NOLTHIRA_HOME / "venv" / "bin" / "python"
         )
         python_executable = str(venv_python) if venv_python.exists() else sys.executable
+        is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+        dependency_timeout = 600.0 if is_termux else 180.0
         try:
             sync = subprocess.run(
                 [python_executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"],
                 capture_output=True,
                 text=True,
-                timeout=90.0,
+                timeout=dependency_timeout,
                 check=False,
             )
-            if sync.returncode == 0:
-                console.print("  [bold #22c55e]✔[/bold #22c55e] Dependencies synchronized.")
-            else:
+            if sync.returncode != 0:
                 console.print(
-                    f"  [yellow]Dependency refresh warning:[/yellow] {sync.stderr.strip()[-600:]}"
+                    f"  [yellow]Core dependency refresh warning:[/yellow] {sync.stderr.strip()[-600:]}"
                 )
+            elif is_termux:
+                console.print("  [bold #22c55e]✔[/bold #22c55e] Core dependencies synchronized (Termux GUI packages skipped).")
+            else:
+                desktop_sync = subprocess.run(
+                    [python_executable, "-m", "pip", "install", f"{engine_dir}[desktop]", "--quiet"],
+                    capture_output=True,
+                    text=True,
+                    timeout=dependency_timeout,
+                    check=False,
+                )
+                if desktop_sync.returncode == 0:
+                    console.print("  [bold #22c55e]✔[/bold #22c55e] Core and desktop dependencies synchronized.")
+                else:
+                    console.print(
+                        f"  [yellow]Desktop dependency refresh warning:[/yellow] {desktop_sync.stderr.strip()[-600:]}"
+                    )
         except (OSError, subprocess.SubprocessError) as exc:
             console.print(f"  [yellow]Dependency refresh warning:[/yellow] {exc}")
 
