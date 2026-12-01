@@ -611,8 +611,21 @@ def render_security_card():
     console.print("    [dim]Tip: Only enable unattended execution in workspaces and tasks you trust.[/dim]\n")
 
 def render_computer_card():
-    """Render Computer Use GUI automation status and capabilities."""
-    console.print("\n  [bold #00ffd7]🖥️ Nolthira Computer Use (GUI Automation)[/bold #00ffd7]\n")
+    """Render platform-aware Computer Use status and capabilities."""
+    console.print("\n  [bold #00ffd7]🖥️ Nolthira Computer Use[/bold #00ffd7]\n")
+
+    is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+    if is_termux:
+        import shutil
+        api_ready = bool(shutil.which("termux-open-url") and shutil.which("termux-open"))
+        console.print("    [bold #22c55e]✔ Runtime:[/bold #22c55e]                 [green]ANDROID / TERMUX[/green]")
+        console.print("    [bold yellow]! Desktop GUI:[/bold yellow]             [yellow]NOT AVAILABLE[/yellow] [dim](Android app sandbox)[/dim]")
+        api_status = "[green]READY[/green]" if api_ready else "[yellow]NOT INSTALLED[/yellow]"
+        console.print(f"    [bold #22c55e]• Android App / URL:[/bold #22c55e]       {api_status} [dim](Termux:API)[/dim]")
+        console.print("    [dim]Desktop screenshots, mouse, and keyboard actions are disabled in standard Termux.[/dim]")
+        console.print("    [dim]Install the Termux:API Android app and run 'pkg install termux-api' to enable app/URL launching.[/dim]\n")
+        return
+
     try:
         import pyautogui
         w, h = pyautogui.size()
