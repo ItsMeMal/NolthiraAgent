@@ -43,7 +43,7 @@ fi
 # Bootstrap Termux packages before checking Python or Git.
 if [ "$IS_TERMUX" -eq 1 ]; then
     if ! command -v pkg >/dev/null 2>&1; then
-        printf "${RED}  [X] Termux package manager 'pkg' was not found. Run this inside the Termux app.\\n${NC}"
+        printf "${RED}  [X] Termux package manager 'pkg' was not found. Run this inside the Termux app.\n${NC}"
         exit 1
     fi
     NEED_TERMUX_PACKAGES=0
@@ -53,7 +53,7 @@ if [ "$IS_TERMUX" -eq 1 ]; then
         fi
     done
     if [ "$NEED_TERMUX_PACKAGES" -eq 1 ]; then
-        printf "${CYAN}  [..] Installing Termux runtime packages (Python, Git, curl)...\\n${NC}"
+        printf "${CYAN}  [..] Installing Termux runtime packages (Python, Git, curl)...\n${NC}"
         pkg install -y python git curl
     fi
 fi
@@ -82,11 +82,11 @@ if [ -z "$PYTHON_BIN" ]; then
     printf "${RED}  [X] Python 3.10+ is required but not found.\n${NC}"
     printf "${YELLOW}      Please install Python 3.10+ using your package manager:\n"
     if [ "$IS_TERMUX" -eq 1 ]; then
-        printf "        pkg install -y python git curl\\n"
+        printf "        pkg install -y python git curl\n"
     elif [ "$PLATFORM" = "macOS" ]; then
-        printf "        brew install python\\n"
+        printf "        brew install python\n"
     else
-        printf "        sudo apt update && sudo apt install -y python3 python3-venv python3-pip git curl\\n"
+        printf "        sudo apt update && sudo apt install -y python3 python3-venv python3-pip git curl\n"
     fi
     printf "${NC}\n"
     exit 1
@@ -198,7 +198,7 @@ fi
 
 # Termux keeps Python packages inside the app prefix; repair the venv with pkg's pip if needed.
 if [ "$IS_TERMUX" -eq 1 ] && { [ ! -f "${VENV_PYTHON}" ] || ! "${VENV_PYTHON}" -m pip --version >/dev/null 2>&1; }; then
-    printf "${CYAN}  [..] Installing Termux pip support and rebuilding the virtual environment...\\n${NC}"
+    printf "${CYAN}  [..] Installing Termux pip support and rebuilding the virtual environment...\n${NC}"
     pkg install -y python-pip python-ensurepip-wheels
     rm -rf "${VENV_DIR}"
     "$PYTHON_BIN" -m venv "${VENV_DIR}"
@@ -217,17 +217,17 @@ fi
 
 # 6. Install core dependencies; desktop GUI packages are deliberately optional on mobile.
 if [ "$IS_TERMUX" -eq 1 ] && [ "$USE_VENV" -ne 1 ]; then
-    printf "${RED}  [X] Termux requires an isolated virtual environment; refusing to install into the app's system Python.\\n${NC}"
-    printf "${YELLOW}      Run: pkg install -y python python-pip python-ensurepip-wheels\\n${NC}"
+    printf "${RED}  [X] Termux requires an isolated virtual environment; refusing to install into the app's system Python.\n${NC}"
+    printf "${YELLOW}      Run: pkg install -y python python-pip python-ensurepip-wheels\n${NC}"
     exit 1
 fi
 
-printf "${CYAN}  [..] Installing Nolthira core dependencies...\\n${NC}"
+printf "${CYAN}  [..] Installing Nolthira core dependencies...\n${NC}"
 if [ "$IS_TERMUX" -eq 1 ]; then
     # Limit native Rust compilation parallelism to reduce memory pressure on phones.
     export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
     if ! "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"; then
-        printf "${YELLOW}  [!] A native Python dependency failed to build. Installing the Termux build toolchain and retrying once...\\n${NC}"
+        printf "${YELLOW}  [!] A native Python dependency failed to build. Installing the Termux build toolchain and retrying once...\n${NC}"
         pkg install -y clang make pkg-config rust
         "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"
     fi
@@ -235,18 +235,18 @@ else
     if [ "$USE_VENV" -eq 1 ]; then
         "${VENV_PYTHON}" -m pip install --quiet --upgrade pip 2>/dev/null || true
         "${VENV_PYTHON}" -m pip install --quiet -r "${ENGINE_DIR}/requirements.txt"
-        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\\n${NC}"
+        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\n${NC}"
         "${RUN_PYTHON}" -m pip install --quiet "${ENGINE_DIR}[desktop]"
     else
         # Handles Debian/Ubuntu PEP 668 externally-managed environments.
         "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages -r "${ENGINE_DIR}/requirements.txt" 2>/dev/null || \
         "$PYTHON_BIN" -m pip install --user --quiet -r "${ENGINE_DIR}/requirements.txt"
-        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\\n${NC}"
+        printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\n${NC}"
         "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages "${ENGINE_DIR}[desktop]" 2>/dev/null || \
         "$PYTHON_BIN" -m pip install --user --quiet "${ENGINE_DIR}[desktop]"
     fi
 fi
-printf "${GREEN}  [OK] Dependencies installed successfully.\\n${NC}"
+printf "${GREEN}  [OK] Dependencies installed successfully.\n${NC}"
 
 # 7. Setup default ~/.nolthira/.env if not present
 GLOBAL_ENV="${NOLTHIRA_HOME}/.env"
