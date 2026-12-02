@@ -324,7 +324,7 @@ class LLMClient:
                     err_msg = err_obj.get("message", error_body) if isinstance(err_obj, dict) else str(err_obj)
                 except Exception:
                     err_msg = error_body
-                if response.status_code in (401, 403):
+                if response.status_code == 401:
                     raise _AuthenticationAPIError(response.status_code, err_msg)
                 if _is_retryable_status(response.status_code):
                     raise _RetryableAPIError(response.status_code, err_msg)
@@ -335,7 +335,7 @@ class LLMClient:
                 err_obj = data["error"]
                 err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
                 err_code = int(err_obj.get("code", 502)) if isinstance(err_obj, dict) and str(err_obj.get("code", "")).isdigit() else 502
-                if err_code in (401, 403):
+                if err_code == 401:
                     raise _AuthenticationAPIError(err_code, err_msg)
                 if _is_retryable_status(err_code):
                     raise _RetryableAPIError(err_code, err_msg)
@@ -385,7 +385,7 @@ class LLMClient:
                         err_msg = err_obj.get("message", err_text) if isinstance(err_obj, dict) else str(err_obj)
                     except Exception:
                         err_msg = err_text
-                    if resp.status_code in (401, 403):
+                    if resp.status_code == 401:
                         raise _AuthenticationAPIError(resp.status_code, err_msg)
                     if _is_retryable_status(resp.status_code):
                         raise _RetryableAPIError(resp.status_code, err_msg)
