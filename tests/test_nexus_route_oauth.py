@@ -2,13 +2,26 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from nolthira.providers.nexus_route_oauth import (
     NexusRouteOAuth,
     OAuthHTTPError,
     OAuthSessionExpired,
+    _print_authorization_instructions,
 )
+
+
+class OAuthAuthorizationLinkTests(unittest.TestCase):
+    def test_manual_authorization_url_is_always_printed(self):
+        url = "https://login.example/authorize?state=one-time"
+        with patch("builtins.print") as printer:
+            _print_authorization_instructions(url)
+
+        printed = "\n".join(str(call.args[0]) for call in printer.call_args_list)
+        self.assertIn(url, printed)
+        self.assertIn("same machine/session", printed)
+        self.assertIn("/auth reconnect", printed)
 
 
 class NexusRouteOAuthTests(unittest.IsolatedAsyncioTestCase):
