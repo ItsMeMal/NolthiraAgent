@@ -8,6 +8,7 @@ from nolthira.providers.nexus_route_oauth import (
     NexusRouteOAuth,
     OAuthHTTPError,
     OAuthSessionExpired,
+    _open_authorization_url,
     _print_authorization_instructions,
 )
 
@@ -16,12 +17,21 @@ class OAuthAuthorizationLinkTests(unittest.TestCase):
     def test_manual_authorization_url_is_always_printed(self):
         url = "https://login.example/authorize?state=one-time"
         with patch("builtins.print") as printer:
-            _print_authorization_instructions(url)
+            _print_authorization_instructions(url, 43821)
 
-        printed = "\n".join(str(call.args[0]) for call in printer.call_args_list)
+        printed = "\\n".join(str(call.args[0]) for call in printer.call_args_list)
         self.assertIn(url, printed)
-        self.assertIn("same machine/session", printed)
+        self.assertIn("ssh -L 43821:127.0.0.1:43821", printed)
         self.assertIn("/auth reconnect", printed)
+
+    def test_headless_linux_does_not_claim_to_open_a_browser(self):
+        with patch("nolthira.providers.nexus_route_oauth.IS_TERMUX", False), patch(
+            "nolthira.providers.nexus_route_oauth.os.name", "posix"
+        ), patch.dict("os.environ", {"DISPLAY": "", "WAYLAND_DISPLAY": ""}), patch(
+            "nolthira.providers.nexus_route_oauth.webbrowser.open"
+        ) as browser_open:
+            self.assertFalse(_open_authorization_url("https://login.example/authorize"))
+            browser_open.assert_not_called()
 
 
 class NexusRouteOAuthTests(unittest.IsolatedAsyncioTestCase):
