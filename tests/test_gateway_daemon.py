@@ -58,7 +58,10 @@ class GatewayDaemonProcessTests(unittest.TestCase):
         args, kwargs = popen.call_args
         self.assertIn("--gateway-worker", args[0])
         self.assertIn("telegram", args[0])
-        self.assertTrue(kwargs["start_new_session"])
+        if os.name == "nt":
+            self.assertTrue(kwargs["creationflags"])
+        else:
+            self.assertTrue(kwargs["start_new_session"])
         self.assertEqual(kwargs["stdin"], -3)  # subprocess.DEVNULL
         state_path = self.manager._state_path("telegram")
         state = json.loads(state_path.read_text(encoding="utf-8"))
