@@ -95,7 +95,7 @@ class GatewayDaemonProcessTests(unittest.TestCase):
             "instance_id": "instance-1",
         })
         with patch.object(self.manager, "_is_running", return_value=True), patch.object(
-            self.manager, "_pid_exists", side_effect=[True, False]
+            self.manager, "_pid_exists", side_effect=[True, False, False]
         ), patch("nolthira.gateways.daemon.os.kill") as kill:
             result = self.manager.stop("telegram", timeout=0.1)
 
