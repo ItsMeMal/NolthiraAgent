@@ -113,6 +113,7 @@ class BaseGateway(ABC):
         self._session_map: Dict[str, str] = {}
         self._chat_locks: Dict[str, asyncio.Lock] = {}
         self._active_tasks: Dict[str, asyncio.Task] = {}
+        self._auth_notice_last_sent: float = 0.0
 
     def log(self, level: str, message: str):
         if self.on_log:
@@ -423,13 +424,36 @@ class BaseGateway(ABC):
             try:
                 reply = await task
                 self.messages_handled += 1
+                self._auth_notice_last_sent = 0.0
                 return reply or "(No text output generated)"
             except asyncio.CancelledError:
                 return None
             except Exception as e:
                 self.last_error = str(e)
+                error_text = str(e)
+                error_low = error_text.lower()
+                is_auth_error = any(marker in error_low for marker in (
+                    "refresh token", "oauth", "invalid_grant", "http 401",
+                    "access token", "login expired", "session expired",
+                    "authentication could not be renewed",
+                ))
+                if is_auth_error:
+                    now = time.monotonic()
+                    # Avoid sending the same expired-session error for every incoming chat message.
+                    if now - self._auth_notice_last_sent < 900:
+                        return None
+                    self._auth_notice_last_sent = now
+                    self.log("ERROR", "AI provider authentication failed; reconnect the provider from the Nolthira CLI.")
+                    return (
+                        "⚠️ Nolthira tidak bisa mengakses AI karena sesi akun provider sudah kedaluwarsa "
+                        "atau ditolak. Buka terminal Nolthira, jalankan /provider, lalu login kembali. "
+                        "Setelah berhasil, jalankan: nolthira gateway restart "
+                        + self.platform_name
+                        + ". Error yang sama tidak akan dikirim berulang-ulang."
+                    )
                 self.log("ERROR", f"Agent run failed: {e}")
                 return f"❌ Agent Error: {e}"
+
             finally:
                 if self._active_tasks.get(msg.chat_id) is task:
                     self._active_tasks.pop(msg.chat_id, None)
