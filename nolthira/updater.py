@@ -219,7 +219,8 @@ async def perform_update(console: Any) -> bool:
                     pass
         console.print("  [bold #22c55e]✔[/bold #22c55e] Engine runtime workspace cleaned.")
 
-    requirements = engine_dir / "requirements.txt"
+    is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+    requirements = engine_dir / ("requirements-termux.txt" if is_termux else "requirements.txt")
     if requirements.is_file():
         venv_python = (
             config.NOLTHIRA_HOME / "venv" / "Scripts" / "python.exe"
@@ -227,7 +228,6 @@ async def perform_update(console: Any) -> bool:
             else config.NOLTHIRA_HOME / "venv" / "bin" / "python"
         )
         python_executable = str(venv_python) if venv_python.exists() else sys.executable
-        is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
         dependency_timeout = 600.0 if is_termux else 180.0
         dependency_env = os.environ.copy()
         if is_termux and not dependency_env.get("ANDROID_API_LEVEL"):
