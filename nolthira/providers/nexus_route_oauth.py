@@ -60,11 +60,13 @@ IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.envir
 
 def _print_authorization_instructions(url: str) -> None:
     """Always show the one-time URL; browser auto-detection is best-effort only."""
-    print("\\nMallss Nexus Route account login")
+    print()
+    print("Mallss Nexus Route account login")
     print("Open this fresh, one-time URL in a browser on the same machine/session:")
     print(url)
     print("Keep Nolthira running until the browser returns to the local callback.")
-    print("If this URL expires, run /auth reconnect to generate a new one.\\n")
+    print("If this URL expires, run /auth reconnect to generate a new one.")
+    print()
 
 
 def _open_authorization_url(url: str) -> bool:
