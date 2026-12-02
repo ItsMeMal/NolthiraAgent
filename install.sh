@@ -181,7 +181,7 @@ if [ -d "${ENGINE_DIR}/.git" ]; then
     printf "${CYAN}  [..] Updating existing Nolthira engine...\n${NC}"
     cd "${ENGINE_DIR}"
     git remote set-url origin https://github.com/ItsMeMal/NolthiraAgent.git || git remote add origin https://github.com/ItsMeMal/NolthiraAgent.git
-    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt
+    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
     git fetch origin main --quiet
     git pull --ff-only origin main --quiet
 else
@@ -189,7 +189,7 @@ else
     rm -rf "${ENGINE_DIR}"
     git clone https://github.com/ItsMeMal/NolthiraAgent.git "${ENGINE_DIR}" --quiet
     cd "${ENGINE_DIR}"
-    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt
+    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
 fi
 
 # Prune non-engine artifacts (website, tests, installers) from runtime engine directory
@@ -271,7 +271,7 @@ if [ "$IS_TERMUX" -eq 1 ]; then
         -r "${ENGINE_DIR}/requirements-termux.txt"; then
         printf "${RED}  [X] Termux dependency installation failed.\n${NC}"
         printf "${YELLOW}      pydantic-core needs a matching Android wheel; source compilation is not supported by the stock Termux Rust package.\n${NC}"
-        printf "${YELLOW}      Check that the TUR package index is reachable, then rerun this installer.\n${NC}"
+        printf "${YELLOW}      Check that the Android wheel package index is reachable, then rerun this installer.\n${NC}"
         exit 1
     fi
 else
