@@ -122,6 +122,33 @@ class BaseGateway(ABC):
             except Exception:
                 pass
 
+    def _authentication_failure_notice(self, error_text: str) -> tuple[bool, Optional[str]]:
+        """Detect expired provider credentials and throttle user-facing gateway notices."""
+        error_low = str(error_text or "").lower()
+        markers = (
+            "refresh token", "oauth", "invalid_grant", "http 401",
+            "access token", "login expired", "session expired",
+            "authentication could not be renewed",
+            "session was rejected by the authorization server",
+            "sign in again with /provider",
+            "authorization server",
+        )
+        if not any(marker in error_low for marker in markers):
+            return False, None
+
+        now = time.monotonic()
+        if now - self._auth_notice_last_sent < 900:
+            return True, None
+
+        self._auth_notice_last_sent = now
+        return True, (
+            "⚠️ Nolthira tidak bisa mengakses AI karena sesi akun provider sudah kedaluwarsa "
+            "atau ditolak. Buka terminal Nolthira, jalankan /provider, lalu login kembali. "
+            "Setelah berhasil, jalankan: nolthira gateway restart "
+            + self.platform_name
+            + ". Error yang sama tidak akan dikirim berulang-ulang."
+        )
+
     @abstractmethod
     def is_configured(self) -> bool:
         """Return True if required credentials/config are present."""
@@ -423,6 +450,14 @@ class BaseGateway(ABC):
             self._active_tasks[msg.chat_id] = task
             try:
                 reply = await task
+                if isinstance(reply, str) and reply.startswith("Agent Error during LLM completion:"):
+                    is_auth_error, notice = self._authentication_failure_notice(reply)
+                    if is_auth_error:
+                        self.last_error = reply
+                        if notice is None:
+                            return None
+                        self.log("ERROR", "AI provider authentication failed; reconnect the provider from the Nolthira CLI.")
+                        return notice
                 self.messages_handled += 1
                 self._auth_notice_last_sent = 0.0
                 return reply or "(No text output generated)"
@@ -430,30 +465,11 @@ class BaseGateway(ABC):
                 return None
             except Exception as e:
                 self.last_error = str(e)
-                error_text = str(e)
-                error_low = error_text.lower()
-                is_auth_error = any(marker in error_low for marker in (
-                    "refresh token", "oauth", "invalid_grant", "http 401",
-                    "access token", "login expired", "session expired",
-                    "authentication could not be renewed",
-                    "session was rejected by the authorization server",
-                    "sign in again with /provider",
-                    "authorization server",
-                ))
+                is_auth_error, notice = self._authentication_failure_notice(str(e))
                 if is_auth_error:
-                    now = time.monotonic()
-                    # Avoid sending the same expired-session error for every incoming chat message.
-                    if now - self._auth_notice_last_sent < 900:
-                        return None
-                    self._auth_notice_last_sent = now
-                    self.log("ERROR", "AI provider authentication failed; reconnect the provider from the Nolthira CLI.")
-                    return (
-                        "⚠️ Nolthira tidak bisa mengakses AI karena sesi akun provider sudah kedaluwarsa "
-                        "atau ditolak. Buka terminal Nolthira, jalankan /provider, lalu login kembali. "
-                        "Setelah berhasil, jalankan: nolthira gateway restart "
-                        + self.platform_name
-                        + ". Error yang sama tidak akan dikirim berulang-ulang."
-                    )
+                    if notice is not None:
+                        self.log("ERROR", "AI provider authentication failed; reconnect the provider from the Nolthira CLI.")
+                    return notice
                 self.log("ERROR", f"Agent run failed: {e}")
                 return f"❌ Agent Error: {e}"
 
