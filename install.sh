@@ -70,6 +70,22 @@ if [ "$IS_TERMUX" -eq 1 ]; then
         printf "${CYAN}  [..] Installing Termux runtime packages (Python, Git, curl)...\n${NC}"
         pkg install -y python git curl
     fi
+    # Use Termux's prebuilt lxml binding instead of compiling it on-device.
+    pkg install -y python-lxml
+fi
+
+# Rust/PyO3 builds on Android require the device's Android API level.
+if [ "$IS_TERMUX" -eq 1 ]; then
+    if [ -z "${ANDROID_API_LEVEL:-}" ] && command -v getprop >/dev/null 2>&1; then
+        ANDROID_API_LEVEL="$(getprop ro.build.version.sdk 2>/dev/null || true)"
+    fi
+    if ! [[ "${ANDROID_API_LEVEL:-}" =~ ^[0-9]+$ ]]; then
+        printf "${RED}  [X] Could not detect Android API level required by native Python dependencies.\\n${NC}"
+        printf "${YELLOW}      Check that Android's getprop command is available, or set ANDROID_API_LEVEL manually.\\n${NC}"
+        exit 1
+    fi
+    export ANDROID_API_LEVEL
+    printf "${GREEN}  [OK] Android API level: ${ANDROID_API_LEVEL}\\n${NC}"
 fi
 
 printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${HOME}/.nolthira\n"
@@ -184,18 +200,24 @@ printf "${GREEN}  [OK] Nolthira Engine ready at ${ENGINE_DIR}\n${NC}"
 VENV_PYTHON="${VENV_DIR}/bin/python"
 USE_VENV=0
 
-# Check if venv already exists and is healthy
+# Check if venv already exists and is healthy. Termux needs system-site-packages
+# so its prebuilt native Python packages (for example python-lxml) are visible.
 IS_HEALTHY_VENV=0
 if [ -f "${VENV_PYTHON}" ] && "${VENV_PYTHON}" -m pip --version >/dev/null 2>&1; then
     IS_HEALTHY_VENV=1
 fi
+if [ "$IS_TERMUX" -eq 1 ] && [ -f "${VENV_DIR}/pyvenv.cfg" ] && ! grep -qi '^include-system-site-packages = true' "${VENV_DIR}/pyvenv.cfg"; then
+    IS_HEALTHY_VENV=0
+fi
 
 if [ "$IS_HEALTHY_VENV" -eq 0 ]; then
-    printf "${CYAN}  [..] Creating isolated virtual environment...\n${NC}"
+    printf "${CYAN}  [..] Creating isolated virtual environment...\\n${NC}"
     rm -rf "${VENV_DIR}"
-    
-    # Try standard venv creation
-    if ! "$PYTHON_BIN" -m venv "${VENV_DIR}" 2>/dev/null; then
+
+    # Termux shares prebuilt native Python packages from its app prefix.
+    if [ "$IS_TERMUX" -eq 1 ]; then
+        "$PYTHON_BIN" -m venv --system-site-packages "${VENV_DIR}"
+    elif ! "$PYTHON_BIN" -m venv "${VENV_DIR}" 2>/dev/null; then
         # Debian/Ubuntu often requires python3-venv; fallback to --without-pip + bootstrap
         "$PYTHON_BIN" -m venv --without-pip "${VENV_DIR}" 2>/dev/null || true
     fi
