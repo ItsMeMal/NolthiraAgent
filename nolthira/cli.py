@@ -533,15 +533,20 @@ async def main_async():
 
         stop_event = asyncio.Event()
         loop = asyncio.get_running_loop()
-        try:
-            loop.add_signal_handler(signal.SIGTERM, stop_event.set)
-            loop.add_signal_handler(signal.SIGINT, stop_event.set)
-        except (NotImplementedError, RuntimeError, ValueError):
+        worker_signals = [signal.SIGTERM, signal.SIGINT]
+        if hasattr(signal, "SIGBREAK"):
+            worker_signals.append(signal.SIGBREAK)
+        for worker_signal in worker_signals:
             try:
-                signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(stop_event.set))
-                signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(stop_event.set))
-            except (OSError, ValueError):
-                pass
+                loop.add_signal_handler(worker_signal, stop_event.set)
+            except (NotImplementedError, RuntimeError, ValueError):
+                try:
+                    signal.signal(
+                        worker_signal,
+                        lambda *_: loop.call_soon_threadsafe(stop_event.set),
+                    )
+                except (OSError, ValueError):
+                    pass
 
         try:
             initial = await gateway_manager.start_gateway(gateway_worker_target)
