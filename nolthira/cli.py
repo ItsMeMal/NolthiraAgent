@@ -994,7 +994,7 @@ async def main_async():
                 elif cmd.startswith("/auth"):
                     parts = text.strip().split()
                     action = parts[1].lower() if len(parts) > 1 else "status"
-                    from .providers.nexus_route_oauth import NexusRouteOAuth
+                    from .providers.nexus_route_oauth import NexusRouteOAuth, OAuthSessionExpired
                     route_oauth = NexusRouteOAuth()
                     if action == "logout":
                         await route_oauth.logout()
@@ -1002,6 +1002,14 @@ async def main_async():
                             config.API_KEY = ""
                             llm.api_key = ""
                         console.print("  [bold #22c55e]✔ Mallss Nexus Route session revoked.[/bold #22c55e]\n")
+                    elif action in ("reconnect", "login"):
+                        try:
+                            await route_oauth.get_access_token(force_refresh=True)
+                            console.print("  [bold #22c55e]✔ Mallss Nexus Route session refreshed successfully.[/bold #22c55e]\n")
+                        except OAuthSessionExpired:
+                            console.print("  [dim]Saved session is no longer valid. Opening a fresh account login...[/dim]")
+                            await route_oauth.login()
+                            console.print("  [bold #22c55e]✔ Mallss Nexus Route account reconnected. Restart the gateway workers to apply the new session.[/bold #22c55e]\n")
                     else:
                         if route_oauth.needs_reauth():
                             state = "reauthentication required (the server rejected the saved refresh token)"
@@ -1009,7 +1017,7 @@ async def main_async():
                             state = "connected"
                         else:
                             state = "not connected"
-                        console.print(f"  [dim]Mallss Nexus Route OAuth: {state}. Use /provider to sign in again; /auth logout to remove the saved session.\n[/dim]")
+                        console.print(f"  [dim]Mallss Nexus Route OAuth: {state}. Use /auth reconnect to test/renew the session, /provider to switch providers, or /auth logout to remove the saved session.\n[/dim]")
                     continue
                 elif cmd in ("/status", "/info"):
                     active_prov = ProviderManager.detect_active_provider(config.API_BASE)
