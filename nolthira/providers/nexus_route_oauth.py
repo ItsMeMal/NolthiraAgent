@@ -58,19 +58,22 @@ class OAuthSessionExpired(RuntimeError):
 IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
 
 
-def _print_authorization_instructions(url: str) -> None:
-    """Always show the one-time URL; browser auto-detection is best-effort only."""
+def _print_authorization_instructions(url: str, callback_port: int) -> None:
+    """Always show a usable manual OAuth URL and remote-browser callback guidance."""
     print()
     print("Mallss Nexus Route account login")
-    print("Open this fresh, one-time URL in a browser on the same machine/session:")
+    print("Open this fresh, one-time URL in a browser:")
     print(url)
-    print("Keep Nolthira running until the browser returns to the local callback.")
+    print("Keep Nolthira running until the browser returns to its local callback.")
+    print("For a remote Linux/VPS over SSH, run this on your local computer first:")
+    print(f"  ssh -L {callback_port}:127.0.0.1:{callback_port} <user>@<server>")
+    print("Then open the URL above in your local browser. Keep the SSH tunnel and Nolthira running.")
     print("If this URL expires, run /auth reconnect to generate a new one.")
     print()
 
 
 def _open_authorization_url(url: str) -> bool:
-    """Open the OAuth page with Android intents on Termux, or the system browser elsewhere."""
+    """Open the OAuth page only when a browser-launch mechanism is available."""
     if IS_TERMUX:
         opener = shutil.which("termux-open-url")
         if opener:
@@ -85,6 +88,12 @@ def _open_authorization_url(url: str) -> bool:
                 return result.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 return False
+        return False
+    # webbrowser.open() can return True in headless Linux after spawning xdg-open,
+    # even though the user has no accessible browser window.
+    if os.name != "nt" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
         return False
     try:
         return bool(webbrowser.open(url, 2))
@@ -282,7 +291,7 @@ class NexusRouteOAuth:
         try:
             # Always expose the current one-time URL. webbrowser.open() may report
             # success while opening an inaccessible/headless browser on Linux.
-            _print_authorization_instructions(authorize_url)
+            _print_authorization_instructions(authorize_url, port)
             opened = await asyncio.to_thread(_open_authorization_url, authorize_url)
             if opened:
                 print("A browser launch was requested. Use the URL printed above if that window is unavailable.")
