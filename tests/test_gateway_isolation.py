@@ -48,7 +48,43 @@ class TestGateway(BaseGateway):
         return True
 
 
+class ExpiredOAuthLLM:
+    model = "test-model"
+    temperature = 0.2
+    api_key = ""
+    api_base = ""
+
+    async def chat_completion(self, messages, tools=None, on_token=None):
+        raise RuntimeError(
+            "Mallss Nexus Route refresh token was expired or revoked by the server. "
+            "Sign in again with /provider. (HTTP 401)"
+        )
+
+
 class GatewayMemoryIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_oauth_notice_is_sent_once_instead_of_spamming_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            memory = SQLiteMemory(root / "memory.db")
+            skills = SkillManager(root / ".skills", extra_dirs=[])
+            gateway = TestGateway(
+                llm_client=ExpiredOAuthLLM(),
+                memory=memory,
+                skill_manager=skills,
+                registry=ToolRegistry(),
+                soul_path=root / "missing-SOUL.md",
+            )
+            first = await gateway.process_message(GatewayMessage(
+                platform="test", user_id="user-1", chat_id="chat-1", text="hello"
+            ))
+            second = await gateway.process_message(GatewayMessage(
+                platform="test", user_id="user-1", chat_id="chat-1", text="hello again"
+            ))
+
+            self.assertIn("login kembali", first)
+            self.assertIn("gateway restart test", first)
+            self.assertIsNone(second)
+
     async def test_gateway_uses_chat_history_but_not_cli_memories_or_learning(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
