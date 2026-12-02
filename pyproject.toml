@@ -13,6 +13,7 @@ dependencies = [
     "rich>=13.7.0",
     "prompt_toolkit>=3.0.40",
     "pydantic>=2.7.0",
+    "PyJWT[crypto]>=2.8.0",
     "python-dotenv>=1.0.0",
     "ddgs>=9.0.0",
     "fastapi>=0.110.0",
