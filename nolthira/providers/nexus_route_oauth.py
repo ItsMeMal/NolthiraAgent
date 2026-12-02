@@ -58,6 +58,15 @@ class OAuthSessionExpired(RuntimeError):
 IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
 
 
+def _print_authorization_instructions(url: str) -> None:
+    """Always show the one-time URL; browser auto-detection is best-effort only."""
+    print("\\nMallss Nexus Route account login")
+    print("Open this fresh, one-time URL in a browser on the same machine/session:")
+    print(url)
+    print("Keep Nolthira running until the browser returns to the local callback.")
+    print("If this URL expires, run /auth reconnect to generate a new one.\\n")
+
+
 def _open_authorization_url(url: str) -> bool:
     """Open the OAuth page with Android intents on Termux, or the system browser elsewhere."""
     if IS_TERMUX:
@@ -269,11 +278,24 @@ class NexusRouteOAuth:
         })
         authorize_url = self.base_url + "/auth/oauth/authorize?" + query
         try:
+            # Always expose the current one-time URL. webbrowser.open() may report
+            # success while opening an inaccessible/headless browser on Linux.
+            _print_authorization_instructions(authorize_url)
             opened = await asyncio.to_thread(_open_authorization_url, authorize_url)
-            if not opened:
-                print("Open this Mallss Nexus Route authorization URL in your browser:")
-                print(authorize_url)
-            callback = await asyncio.wait_for(callback_result, timeout=max(30, min(int(timeout), 600)))
+            if opened:
+                print("A browser launch was requested. Use the URL printed above if that window is unavailable.")
+            else:
+                print("No browser was auto-detected. Copy the URL above into a browser on this machine.")
+            try:
+                callback = await asyncio.wait_for(
+                    callback_result,
+                    timeout=max(30, min(int(timeout), 600)),
+                )
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError(
+                    "OAuth login timed out before the browser returned to Nolthira. "
+                    "Run /auth reconnect to generate a fresh authorization link."
+                ) from exc
         finally:
             server.close()
             await server.wait_closed()
