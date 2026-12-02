@@ -200,16 +200,16 @@ class GatewayDaemonManager:
         configured = set(configured_gateway_targets())
         result: Dict[str, str] = {}
         for key in self._targets(target):
-            if key not in configured:
-                result[key] = "not_configured"
-                continue
-
             old_state = self._read_state(key)
             if old_state and self._is_running(key, old_state):
                 result[key] = "already_running"
                 continue
             if old_state:
                 self.mark_stopped(key, str(old_state.get("instance_id") or ""))
+
+            if key not in configured:
+                result[key] = "not_configured"
+                continue
 
             self.log_dir.mkdir(parents=True, exist_ok=True)
             self.state_dir.mkdir(parents=True, exist_ok=True)
