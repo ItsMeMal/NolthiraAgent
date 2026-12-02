@@ -564,8 +564,10 @@ async def _run_arrow_key_model_picker(
         filter_display = q if q else "<type to search...>"
         filter_style = "class:filter-active" if q else "class:dim"
         active_cnt = sum(1 for m in models if m.status == "active")
-        unchecked_cnt = sum(1 for m in models if m.status != "active")
-        down_note = f" · {down_excluded} down skipped" if down_excluded > 0 else ""
+        unchecked_cnt = sum(1 for m in models if m.status == "unchecked")
+        down_visible_cnt = sum(1 for m in models if m.status == "down")
+        down_total = down_excluded + down_visible_cnt
+        down_note = f" · {down_total} down" if down_total > 0 else ""
         return [
             ("class:title", f"Select model for [{provider_name}]:"),
             ("class:dim", f"  ("),
@@ -611,6 +613,8 @@ async def _run_arrow_key_model_picker(
 
             if m.status == "active":
                 health_label = "● Aktif"
+            elif m.status == "down":
+                health_label = "● Down"
             else:
                 health_label = "○ Belum dicek"
             status_str = f"{health_label} ← in use" if is_active else health_label
@@ -733,7 +737,7 @@ async def interactive_select_model(
                         provider,
                         api_key=target["api_key"],
                         api_base=target["api_base"],
-                        check_health=force,
+                        check_health=True,
                         force_refresh=force,
                     )
                     return target, models, stats
