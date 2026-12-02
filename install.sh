@@ -262,10 +262,17 @@ printf "${CYAN}  [..] Installing Nolthira core dependencies...\n${NC}"
 if [ "$IS_TERMUX" -eq 1 ]; then
     # Limit native Rust compilation parallelism to reduce memory pressure on phones.
     export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
-    if ! "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"; then
-        printf "${YELLOW}  [!] A native Python dependency failed to build. Installing the Termux build toolchain and retrying once...\n${NC}"
-        pkg install -y clang make pkg-config rust
-        "${VENV_PYTHON}" -m pip install -r "${ENGINE_DIR}/requirements.txt"
+    # Termux's stock Rust package lacks host .rlib artifacts needed by
+    # proc-macro/build-script crates, so pydantic-core cannot compile from source.
+    # Prefer the matching Android wheel from the Termux User Repository (TUR).
+    if ! "${VENV_PYTHON}" -m pip install \
+        --extra-index-url https://termux-user-repository.github.io/pypi/ \
+        --only-binary=pydantic-core \
+        -r "${ENGINE_DIR}/requirements.txt"; then
+        printf "${RED}  [X] Termux dependency installation failed.\n${NC}"
+        printf "${YELLOW}      pydantic-core needs a matching Android wheel; source compilation is not supported by the stock Termux Rust package.\n${NC}"
+        printf "${YELLOW}      Check that the TUR package index is reachable, then rerun this installer.\n${NC}"
+        exit 1
     fi
 else
     if [ "$USE_VENV" -eq 1 ]; then
