@@ -56,8 +56,8 @@ class ExpiredOAuthLLM:
 
     async def chat_completion(self, messages, tools=None, on_token=None):
         raise RuntimeError(
-            "Mallss Nexus Route refresh token was expired or revoked by the server. "
-            "Sign in again with /provider. (HTTP 401)"
+            "Mallss Nexus Route session was rejected by the authorization server. "
+            "Sign in again with /provider."
         )
 
 
