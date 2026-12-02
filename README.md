@@ -124,6 +124,8 @@ For regional services, the provider wizard lets you override the default base UR
 ### First-time setup
 Run `nolthira setup` (or `nolthira --setup`) for the built-in onboarding wizard. Choose **Mallss Nexus Route (Account Login)** to sign in with your existing gateway website account. Nolthira Agent uses OAuth Authorization Code + PKCE, stores refreshable tokens under `~/.nolthira/oauth/`, and never writes your website password or OAuth token to the project `.env`.
 
+On headless Linux or a remote VPS, the one-time authorization URL is always printed in the terminal. For a browser on your local computer, keep Nolthira running and use the SSH port-forward command shown by the login flow so the browser can reach the local OAuth callback.
+
 ### 1. Launch Directly from Any Terminal
 Open PowerShell or Command Prompt in any project folder:
 ```bash
