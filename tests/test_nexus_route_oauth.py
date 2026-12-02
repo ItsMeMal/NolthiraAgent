@@ -19,7 +19,7 @@ class OAuthDeviceInstructionsTests(unittest.TestCase):
         with patch("builtins.print") as printer:
             _print_authorization_instructions(url, "ABCD-EFGH")
 
-        printed = "\n".join(str(call.args[0]) for call in printer.call_args_list)
+        printed = "\n".join(str(call.args[0]) if call.args else "" for call in printer.call_args_list)
         self.assertIn(url, printed)
         self.assertIn("ABCD-EFGH", printed)
         self.assertIn("No localhost callback", printed)
