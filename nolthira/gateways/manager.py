@@ -206,6 +206,67 @@ class GatewayManager:
 
         return results
 
+    async def run_supervised(
+        self,
+        target: str = "all",
+        stop_event: Optional[asyncio.Event] = None,
+        max_restart_delay: float = 60.0,
+    ) -> bool:
+        """Keep configured gateway tasks alive and restart any that terminate unexpectedly."""
+        stop_event = stop_event or asyncio.Event()
+        targets = list(self.gateways.keys()) if target == "all" else [target.lower()]
+        configured = [
+            key for key in targets
+            if key in self.gateways and self.gateways[key].is_configured()
+        ]
+        if not configured:
+            return False
+
+        # Start every configured adapter once. The supervisor below also handles
+        # fast startup failures, which must not silently leave a daemon idle.
+        await self.start_gateway(target)
+        failures = {key: 0 for key in configured}
+        next_attempt = {key: 0.0 for key in configured}
+        loop = asyncio.get_running_loop()
+
+        try:
+            while not stop_event.is_set():
+                now = loop.time()
+                for key in configured:
+                    gateway = self.gateways[key]
+                    task = self._tasks.get(key)
+                    if task is not None and not task.done() and gateway.running:
+                        failures[key] = 0
+                        next_attempt[key] = 0.0
+                        continue
+
+                    if now < next_attempt[key]:
+                        continue
+
+                    delay = min(max_restart_delay, float(2 ** min(failures[key], 6)))
+                    failures[key] += 1
+                    next_attempt[key] = now + delay
+                    gateway.last_error = gateway.last_error or "Gateway task exited unexpectedly."
+                    if self.on_log:
+                        try:
+                            self.on_log(
+                                key,
+                                f"[WARN] Gateway stopped; restarting in {delay:.0f}s "
+                                f"(attempt {failures[key]}).",
+                            )
+                        except Exception:
+                            pass
+                    await self.start_gateway(key)
+
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            await self.stop_gateway(target)
+
+        return True
+
     async def run_foreground(self, target: str = "all"):
         """Run configured gateways in the foreground while isolating per-gateway failures."""
         targets = list(self.gateways.keys()) if target == "all" else [target.lower()]
