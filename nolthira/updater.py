@@ -246,8 +246,14 @@ async def perform_update(console: Any) -> bool:
                 except (OSError, subprocess.SubprocessError):
                     pass
         try:
+            pip_args = [python_executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"]
+            if is_termux:
+                pip_args.extend([
+                    "--extra-index-url", "https://termux-user-repository.github.io/pypi/",
+                    "--only-binary=pydantic-core",
+                ])
             sync = subprocess.run(
-                [python_executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"],
+                pip_args,
                 capture_output=True,
                 text=True,
                 timeout=dependency_timeout,
