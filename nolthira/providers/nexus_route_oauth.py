@@ -1,18 +1,14 @@
-"""Mallss Nexus Route OAuth 2.0 Authorization Code + PKCE client."""
+"""Mallss Nexus Route OAuth 2.0 Device Authorization Grant client."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import errno
-import hashlib
 import json
 import os
-import secrets
 import shutil
 import subprocess
 import tempfile
 import time
-import urllib.parse
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,10 +21,6 @@ from ..config import NOLTHIRA_HOME
 DEFAULT_BASE_URL = "https://ai-router.mallss-nexus.sbs"
 CLIENT_ID = "nexusagent"
 SCOPE = "models:read inference"
-
-
-def _b64url(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
 
 def _error_message(payload: Any) -> str:
