@@ -211,10 +211,11 @@ class GatewayDaemonManager:
                 "stdin": subprocess.DEVNULL,
                 "stdout": None,
                 "stderr": subprocess.STDOUT,
-                "cwd": str(config.WORKSPACE_DIR),
+                "cwd": str(config.WORKSPACE_DIR if config.WORKSPACE_DIR.is_dir() else self.home),
                 "env": env,
                 "close_fds": True,
             }
+            process = None
             try:
                 with log_path.open("ab", buffering=0) as log_handle:
                     popen_kwargs["stdout"] = log_handle
@@ -237,6 +238,11 @@ class GatewayDaemonManager:
                 })
                 result[key] = "started"
             except (OSError, subprocess.SubprocessError) as exc:
+                if process is not None:
+                    try:
+                        process.terminate()
+                    except OSError:
+                        pass
                 result[key] = f"failed: {type(exc).__name__}: {exc}"
 
         return result
