@@ -138,7 +138,7 @@ class BaseGateway(ABC):
             return False, None
 
         now = time.monotonic()
-        if now - self._auth_notice_last_sent < 900:
+        if self._auth_notice_last_sent and now - self._auth_notice_last_sent < 900:
             return True, None
 
         self._auth_notice_last_sent = now
