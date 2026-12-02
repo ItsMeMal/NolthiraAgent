@@ -265,16 +265,61 @@ async def main_async():
     parser.add_argument("-M", "--mode", type=str, help="Agent mode override (auto|plan|code|ask|turbo)", default=None)
     parser.add_argument("-s", "--session", type=str, help="Session ID to resume or use", default=None)
     parser.add_argument("--setup", action="store_true", help="Run interactive Nolthira setup wizard")
-    parser.add_argument("-g", "--gateway", nargs="?", const="all", default=None, help="Run messaging gateway daemon (all|telegram|discord|whatsapp|slack|email)")
+    parser.add_argument("-g", "--gateway", nargs="?", const="all", default=None, help="Run messaging gateway in foreground (all|telegram|discord|whatsapp|slack|email)")
+    parser.add_argument("--gateway-worker", choices=("telegram", "discord", "whatsapp", "slack", "email"), help=argparse.SUPPRESS)
     parser.add_argument("subcommand", nargs="*", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     run_setup_wizard = bool(args.setup or (args.subcommand and args.subcommand[0].lower() == "setup"))
 
-    # Support `nolthira gateway [all|telegram|discord|whatsapp|slack|email]` positional syntax
+    # Manage detached gateway workers without initializing the interactive agent runtime.
+    gateway_command = None
+    if args.subcommand and args.subcommand[0].lower() == "gateway":
+        gateway_parts = args.subcommand[1:]
+        if gateway_parts and gateway_parts[0].lower() in ("start", "status", "stop", "restart"):
+            gateway_command = (gateway_parts[0].lower(), gateway_parts[1].lower() if len(gateway_parts) > 1 else "all")
+            if len(gateway_parts) > 2:
+                parser.error("Usage: nolthira gateway start|status|stop|restart [all|telegram|discord|whatsapp|slack|email]")
+
+    if gateway_command:
+        from .gateways.daemon import GatewayDaemonManager
+        action, target = gateway_command
+        daemon = GatewayDaemonManager()
+        try:
+            results = getattr(daemon, action)(target)
+        except ValueError as exc:
+            parser.error(str(exc))
+        console.print(f"\n  [bold #00ffd7]Nolthira Gateway {action.title()}[/bold #00ffd7] [dim](target: {target})[/dim]")
+        for platform, status in results.items():
+            if status in ("started", "already_running", "running"):
+                style = "green"
+            elif status == "not_configured":
+                style = "yellow"
+            elif status in ("stopped", "not_running"):
+                style = "dim"
+            else:
+                style = "red"
+            state = daemon._read_state(platform)
+            extra = f" [dim](PID {state.get('pid')})[/dim]" if state and status in ("started", "already_running", "running") else ""
+            console.print(f"    [{style}]● {platform:<9} {status}[/{style}]{extra}")
+        if action in ("start", "restart"):
+            log_paths = [str(daemon.log_dir / f"gateway-{p}.log") for p, s in results.items() if s in ("started", "already_running")]
+            if log_paths:
+                console.print("  [dim]Logs: " + ", ".join(log_paths) + "[/dim]")
+        console.print()
+        return
+
+    # Legacy foreground mode remains available through gateway [target] or --gateway.
+    gateway_worker_target = args.gateway_worker
     gateway_target = args.gateway
     if not gateway_target and args.subcommand and args.subcommand[0].lower() == "gateway":
-        gateway_target = args.subcommand[1].lower() if len(args.subcommand) > 1 else "all"
+        gateway_parts = args.subcommand[1:]
+        if gateway_parts and gateway_parts[0].lower() == "run":
+            gateway_target = gateway_parts[1].lower() if len(gateway_parts) > 1 else "all"
+        else:
+            gateway_target = gateway_parts[0].lower() if gateway_parts else "all"
+    if gateway_worker_target:
+        gateway_target = gateway_worker_target
 
     # Keep .env for legacy/non-provider settings. Provider profiles live in the
     # stable home store so changing cwd cannot switch or lose the active credentials.
@@ -474,7 +519,55 @@ async def main_async():
                 except Exception:
                     pass
 
-    # Headless Messaging Gateway Daemon Mode (`nolthira --gateway` / `nolthira gateway`)
+    # Detached gateway worker: process/session is independent from the interactive CLI.
+    if gateway_worker_target:
+        from .gateways.daemon import GatewayDaemonManager
+        instance_id = os.getenv("NOLTHIRA_GATEWAY_DAEMON_ID", "")
+        daemon = GatewayDaemonManager()
+        gateway = gateway_manager.gateways.get(gateway_worker_target)
+        if gateway is None or not gateway.is_configured():
+            console.print(f"  [yellow]Gateway '{gateway_worker_target}' is not configured.[/yellow]")
+            daemon.mark_stopped(gateway_worker_target, instance_id)
+            await mcp_manager.stop_all()
+            return
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        try:
+            loop.add_signal_handler(signal.SIGTERM, stop_event.set)
+            loop.add_signal_handler(signal.SIGINT, stop_event.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            try:
+                signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(stop_event.set))
+                signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(stop_event.set))
+            except (OSError, ValueError):
+                pass
+
+        try:
+            initial = await gateway_manager.start_gateway(gateway_worker_target)
+            render_gateway_card(gateway_manager.get_statuses())
+            if initial.get(gateway_worker_target) in ("started", "already_running"):
+                console.print(
+                    f"  [bold #22c55e]✔ Detached worker active for {gateway_worker_target}.[/bold #22c55e] "
+                    "[dim]Use 'nolthira gateway status' to inspect it.[/dim]"
+                )
+            else:
+                console.print(
+                    f"  [yellow]Gateway worker startup status: {initial.get(gateway_worker_target)}. "
+                    "Automatic retry supervision is active.[/yellow]"
+                )
+            await gateway_manager.run_supervised(
+                gateway_worker_target,
+                stop_event=stop_event,
+                initial_started=True,
+            )
+        finally:
+            await gateway_manager.stop_gateway(gateway_worker_target)
+            await mcp_manager.stop_all()
+            daemon.mark_stopped(gateway_worker_target, instance_id)
+            console.print(f"  [dim]Gateway worker '{gateway_worker_target}' stopped.[/dim]")
+        return
+
     if gateway_target:
         console.print(f"\n  [bold #00ffd7]🌐 Starting Nolthira Gateway Daemon[/bold #00ffd7] [dim](target: {gateway_target})[/dim]")
         started = await gateway_manager.start_gateway(gateway_target)
