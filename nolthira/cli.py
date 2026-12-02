@@ -1003,8 +1003,13 @@ async def main_async():
                             llm.api_key = ""
                         console.print("  [bold #22c55e]✔ Mallss Nexus Route session revoked.[/bold #22c55e]\n")
                     else:
-                        state = "connected" if route_oauth.has_session() else "not connected"
-                        console.print(f"  [dim]Mallss Nexus Route OAuth: {state}. Use /provider to sign in; /auth logout to revoke.\n[/dim]")
+                        if route_oauth.needs_reauth():
+                            state = "reauthentication required (the server rejected the saved refresh token)"
+                        elif route_oauth.has_session():
+                            state = "connected"
+                        else:
+                            state = "not connected"
+                        console.print(f"  [dim]Mallss Nexus Route OAuth: {state}. Use /provider to sign in again; /auth logout to remove the saved session.\n[/dim]")
                     continue
                 elif cmd in ("/status", "/info"):
                     active_prov = ProviderManager.detect_active_provider(config.API_BASE)
