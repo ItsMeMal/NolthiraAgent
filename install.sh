@@ -71,7 +71,8 @@ if [ "$IS_TERMUX" -eq 1 ]; then
         pkg install -y python git curl
     fi
     # Use Termux's prebuilt lxml binding instead of compiling it on-device.
-    pkg install -y python-lxml
+    # Provide the native cryptography backend required by PyJWT RS256 without a pip source build.
+    pkg install -y python-lxml python-cryptography
 fi
 
 # Rust/PyO3 builds on Android require the device's Android API level.
