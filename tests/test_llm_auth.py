@@ -66,8 +66,9 @@ class LLMAuthenticationRefreshTests(unittest.IsolatedAsyncioTestCase):
             model="test-model",
         )
         with patch("nolthira.core.llm.httpx.AsyncClient", _FakeAsyncClient):
-            with self.assertRaisesRegex(RuntimeError, "API Error \(401\)"):
+            with self.assertRaises(RuntimeError) as raised:
                 await llm.chat_completion([{"role": "user", "content": "hello"}])
+        self.assertIn("API Error (401)", str(raised.exception))
 
     async def test_http_401_refresh_failure_is_not_retried_forever(self):
         _FakeAsyncClient.responses = [
