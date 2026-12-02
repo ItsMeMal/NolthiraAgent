@@ -131,6 +131,22 @@ nolthira
 ```
 
 
+### Persistent messaging gateways
+
+Gateway workers run in detached processes and continue after the interactive Nolthira CLI or terminal is closed.
+
+```bash
+nolthira gateway start              # Start every configured gateway
+nolthira gateway start telegram    # Start one platform
+nolthira gateway status             # Show every gateway and its PID
+nolthira gateway stop               # Stop all gateway workers
+nolthira gateway restart discord   # Restart one platform
+```
+
+The same lifecycle commands are available inside the interactive CLI with `/gateway start|status|stop|restart [platform]`. Use `/gateway setup` to configure credentials. Worker logs are written to `~/.nolthira/logs/gateway-<platform>.log`; PID state is stored under `~/.nolthira/gateway/`.
+
+For troubleshooting, inspect the matching log file before restarting a worker. The foreground mode remains available with `nolthira --gateway telegram` or `nolthira gateway run telegram`.
+
 ### 2. Single-Shot Prompt Execution
 ```bash
 nolthira -p "Research the latest cybersecurity vulnerability reports and summarize key takeaways"
