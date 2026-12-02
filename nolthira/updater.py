@@ -229,6 +229,22 @@ async def perform_update(console: Any) -> bool:
         python_executable = str(venv_python) if venv_python.exists() else sys.executable
         is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
         dependency_timeout = 600.0 if is_termux else 180.0
+        dependency_env = os.environ.copy()
+        if is_termux and not dependency_env.get("ANDROID_API_LEVEL"):
+            getprop = shutil.which("getprop")
+            if getprop:
+                try:
+                    api_level = subprocess.run(
+                        [getprop, "ro.build.version.sdk"],
+                        capture_output=True,
+                        text=True,
+                        timeout=3.0,
+                        check=False,
+                    ).stdout.strip()
+                    if api_level.isdigit():
+                        dependency_env["ANDROID_API_LEVEL"] = api_level
+                except (OSError, subprocess.SubprocessError):
+                    pass
         try:
             sync = subprocess.run(
                 [python_executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"],
@@ -236,6 +252,7 @@ async def perform_update(console: Any) -> bool:
                 text=True,
                 timeout=dependency_timeout,
                 check=False,
+                env=dependency_env,
             )
             if sync.returncode != 0:
                 console.print(
