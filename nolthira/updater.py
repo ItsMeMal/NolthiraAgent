@@ -249,7 +249,7 @@ async def perform_update(console: Any) -> bool:
             pip_args = [python_executable, "-m", "pip", "install", "-r", str(requirements), "--quiet"]
             if is_termux:
                 pip_args.extend([
-                    "--extra-index-url", "https://termux-user-repository.github.io/pypi/",
+                    "--extra-index-url", "https://eutalix.github.io/android-pydantic-core/",
                     "--only-binary=pydantic-core",
                 ])
             sync = subprocess.run(
