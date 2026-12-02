@@ -436,6 +436,9 @@ class BaseGateway(ABC):
                     "refresh token", "oauth", "invalid_grant", "http 401",
                     "access token", "login expired", "session expired",
                     "authentication could not be renewed",
+                    "session was rejected by the authorization server",
+                    "sign in again with /provider",
+                    "authorization server",
                 ))
                 if is_auth_error:
                     now = time.monotonic()
