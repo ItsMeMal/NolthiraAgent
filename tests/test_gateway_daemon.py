@@ -113,5 +113,58 @@ class GatewayDaemonProcessTests(unittest.TestCase):
         self.assertEqual(result, {"telegram": "started"})
 
 
+class GatewaySupervisorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_supervisor_restarts_a_gateway_task_that_crashes(self):
+        from nolthira.gateways.manager import GatewayManager
+        from nolthira.tools.base import ToolRegistry
+
+        class CrashOnceGateway:
+            def __init__(self):
+                self.running = False
+                self.last_error = ""
+                self.starts = 0
+                self.release = __import__("asyncio").Event()
+
+            def is_configured(self):
+                return True
+
+            async def start(self):
+                self.starts += 1
+                if self.starts == 1:
+                    raise RuntimeError("simulated first-start crash")
+                self.running = True
+                try:
+                    await self.release.wait()
+                finally:
+                    self.running = False
+
+            async def stop(self):
+                self.running = False
+                self.release.set()
+
+        manager = GatewayManager(
+            llm_client=object(),
+            memory=object(),
+            skill_manager=object(),
+            registry=ToolRegistry(),
+        )
+        fake_gateway = CrashOnceGateway()
+        manager.gateways = {"telegram": fake_gateway}
+        stop_event = __import__("asyncio").Event()
+
+        worker = __import__("asyncio").create_task(
+            manager.run_supervised("telegram", stop_event=stop_event)
+        )
+        try:
+            for _ in range(40):
+                if fake_gateway.starts >= 2 and fake_gateway.running:
+                    break
+                await __import__("asyncio").sleep(0.1)
+            self.assertGreaterEqual(fake_gateway.starts, 2)
+            self.assertTrue(fake_gateway.running)
+        finally:
+            stop_event.set()
+            await __import__("asyncio").wait_for(worker, timeout=5.0)
+
 if __name__ == "__main__":
     unittest.main()
