@@ -268,7 +268,7 @@ if [ "$IS_TERMUX" -eq 1 ]; then
     if ! "${VENV_PYTHON}" -m pip install \
         --extra-index-url https://termux-user-repository.github.io/pypi/ \
         --only-binary=pydantic-core \
-        -r "${ENGINE_DIR}/requirements.txt"; then
+        -r "${ENGINE_DIR}/requirements-termux.txt"; then
         printf "${RED}  [X] Termux dependency installation failed.\n${NC}"
         printf "${YELLOW}      pydantic-core needs a matching Android wheel; source compilation is not supported by the stock Termux Rust package.\n${NC}"
         printf "${YELLOW}      Check that the TUR package index is reachable, then rerun this installer.\n${NC}"
