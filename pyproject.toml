@@ -27,5 +27,9 @@ desktop = [
     "pyperclip>=1.9.0",
 ]
 
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nolthira", "nolthira.*"]
+
 [project.scripts]
 nolthira = "nolthira.cli:main"
