@@ -96,7 +96,7 @@ Nolthira includes built-in profiles for hosted inference providers and local run
 
 | Provider | Default base URL | Authentication |
 |---|---|---|
-| Mallss Nexus Route | `https://ai-router.mallss-nexus.sbs/v1` | Browser OAuth login (no manual API key) |
+| Mallss Nexus Route | `https://ai-router.mallss-nexus.sbs/v1` | OAuth device-code account login (no API key) |
 | Cerebras | `https://api.cerebras.ai/v1` | `CEREBRAS_API_KEY` |
 | SambaNova Cloud | `https://api.sambanova.ai/v1` | `SAMBANOVA_API_KEY` |
 | DeepInfra | `https://api.deepinfra.com/v1/openai` | `DEEPINFRA_API_KEY` |
