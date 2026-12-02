@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -13,8 +14,9 @@ import tempfile
 import time
 import urllib.parse
 import webbrowser
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Optional
 
 import httpx
 
@@ -38,6 +40,19 @@ def _error_message(payload: Any) -> str:
             return error
         return str(payload.get("message") or "OAuth request failed")
     return "OAuth request failed"
+
+
+class OAuthHTTPError(RuntimeError):
+    """HTTP error returned by the OAuth token endpoint."""
+
+    def __init__(self, status_code: int, message: str, error_code: str = ""):
+        self.status_code = int(status_code)
+        self.error_code = str(error_code or "")
+        super().__init__(f"{message} (HTTP {self.status_code})")
+
+
+class OAuthSessionExpired(RuntimeError):
+    """The authorization server no longer accepts this refresh-token family."""
 
 
 IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
@@ -72,7 +87,61 @@ class NexusRouteOAuth:
     def __init__(self, store_path: Optional[Path] = None, base_url: str = DEFAULT_BASE_URL):
         self.base_url = base_url.rstrip("/")
         self.store_path = store_path or (NOLTHIRA_HOME / "oauth" / "mallss_nexus_route.json")
+        self.lock_path = self.store_path.with_name(self.store_path.name + ".lock")
+        self._refresh_lock = asyncio.Lock()
 
+    @asynccontextmanager
+    async def _store_lock(self, timeout: float = 45.0) -> AsyncIterator[None]:
+        """Acquire an OS-level lock shared by every Nolthira gateway process."""
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.lock_path.open("a+b")
+        acquired = False
+        deadline = time.monotonic() + timeout
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\\0")
+                    handle.flush()
+                while not acquired:
+                    try:
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        acquired = True
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Timed out waiting for the Mallss OAuth token lock.") from exc
+                        await asyncio.sleep(0.05)
+            else:
+                import fcntl
+
+                while not acquired:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquired = True
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                            raise
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Timed out waiting for the Mallss OAuth token lock.") from exc
+                        await asyncio.sleep(0.05)
+            yield
+        finally:
+            if acquired:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            handle.close()
+        
     def _load(self) -> Dict[str, Any]:
         try:
             value = json.loads(self.store_path.read_text(encoding="utf-8"))
@@ -83,7 +152,11 @@ class NexusRouteOAuth:
         return {}
 
     def has_session(self) -> bool:
-        return bool(self._load().get("refresh_token"))
+        saved = self._load()
+        return bool(saved.get("refresh_token") and not saved.get("needs_reauth"))
+
+    def needs_reauth(self) -> bool:
+        return bool(self._load().get("needs_reauth"))
 
     def _save(self, value: Dict[str, Any]) -> None:
         self.store_path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +187,13 @@ class NexusRouteOAuth:
         except ValueError:
             payload = {}
         if response.status_code < 200 or response.status_code >= 300:
-            raise RuntimeError(_error_message(payload) + f" (HTTP {response.status_code})")
+            error_obj = payload.get("error") if isinstance(payload, dict) else None
+            error_code = ""
+            if isinstance(error_obj, dict):
+                error_code = str(error_obj.get("code") or error_obj.get("error") or "")
+            elif isinstance(error_obj, str):
+                error_code = error_obj
+            raise OAuthHTTPError(response.status_code, _error_message(payload), error_code)
         if not isinstance(payload, dict):
             raise RuntimeError("OAuth server returned an invalid token response.")
         return payload
@@ -218,49 +297,116 @@ class NexusRouteOAuth:
             "refresh_expires_at": now + int(payload.get("refresh_expires_in") or 2592000),
             "user": payload.get("user") if isinstance(payload.get("user"), dict) else {},
         }
-        self._save(saved)
+        async with self._refresh_lock:
+            async with self._store_lock():
+                self._save(saved)
         return saved
 
-    async def get_access_token(self) -> str:
-        """Return a live access token and rotate its refresh token before expiry."""
-        saved = self._load()
-        if not saved:
-            raise RuntimeError("No Mallss Nexus Route account session. Use /provider and sign in.")
-        access_token = str(saved.get("access_token") or "")
-        if access_token and float(saved.get("expires_at") or 0) > time.time() + 90:
-            return access_token
-        refresh_token = str(saved.get("refresh_token") or "")
-        if not refresh_token or float(saved.get("refresh_expires_at") or 0) <= time.time():
-            raise RuntimeError("Mallss Nexus Route login expired. Use /provider to sign in again.")
-        payload = await self._post_form("/auth/oauth/token", {
-            "grant_type": "refresh_token",
-            "client_id": CLIENT_ID,
-            "refresh_token": refresh_token,
-        })
-        next_access = str(payload.get("access_token") or "")
-        next_refresh = str(payload.get("refresh_token") or "")
-        if not next_access or not next_refresh:
-            raise RuntimeError("OAuth refresh did not return rotated access and refresh tokens.")
-        now = time.time()
-        saved.update({
-            "access_token": next_access,
-            "refresh_token": next_refresh,
-            "expires_at": now + int(payload.get("expires_in") or 3600),
-            "refresh_expires_at": now + int(payload.get("refresh_expires_in") or 2592000),
-            "user": payload.get("user") if isinstance(payload.get("user"), dict) else saved.get("user", {}),
-        })
-        self._save(saved)
-        return next_access
+    async def get_access_token(
+        self,
+        force_refresh: bool = False,
+        rejected_token: str = "",
+    ) -> str:
+        """Return a usable access token with serialized, cross-process refresh rotation."""
+        async with self._refresh_lock:
+            async with self._store_lock():
+                saved = self._load()
+                if not saved:
+                    raise OAuthSessionExpired(
+                        "No Mallss Nexus Route account session. Sign in again with /provider."
+                    )
+                if saved.get("needs_reauth"):
+                    raise OAuthSessionExpired(
+                        "Mallss Nexus Route session was rejected by the authorization server. "
+                        "Sign in again with /provider."
+                    )
+
+                now = time.time()
+                access_token = str(saved.get("access_token") or "")
+                access_expiry = float(saved.get("expires_at") or 0)
+
+                # Another worker may have refreshed while this request was waiting for the lock.
+                if rejected_token and access_token and access_token != rejected_token and access_expiry > now + 15:
+                    return access_token
+                if not force_refresh and access_token and access_expiry > now + 90:
+                    return access_token
+
+                refresh_token = str(saved.get("refresh_token") or "")
+                refresh_expiry = float(saved.get("refresh_expires_at") or 0)
+                if not refresh_token or refresh_expiry <= now:
+                    saved["needs_reauth"] = True
+                    saved["auth_error"] = "refresh_token_expired"
+                    saved["auth_error_at"] = now
+                    self._save(saved)
+                    raise OAuthSessionExpired(
+                        "Mallss Nexus Route refresh token expired. Sign in again with /provider."
+                    )
+
+                try:
+                    payload = await self._post_form("/auth/oauth/token", {
+                        "grant_type": "refresh_token",
+                        "client_id": CLIENT_ID,
+                        "refresh_token": refresh_token,
+                    })
+                except OAuthHTTPError as exc:
+                    # Re-read while still holding the process lock. A previous worker
+                    # may have rotated the token before this process obtained the lock.
+                    latest = self._load()
+                    latest_refresh = str(latest.get("refresh_token") or "")
+                    latest_access = str(latest.get("access_token") or "")
+                    latest_expiry = float(latest.get("expires_at") or 0)
+                    if (
+                        latest_refresh
+                        and latest_refresh != refresh_token
+                        and latest_access
+                        and latest_expiry > time.time() + 15
+                        and not latest.get("needs_reauth")
+                    ):
+                        return latest_access
+
+                    if exc.status_code == 401 or exc.error_code.lower() in (
+                        "invalid_grant", "refresh_token_revoked", "refresh_token_expired"
+                    ):
+                        latest["needs_reauth"] = True
+                        latest["auth_error"] = exc.error_code or "refresh_token_rejected"
+                        latest["auth_error_at"] = time.time()
+                        if latest:
+                            self._save(latest)
+                        raise OAuthSessionExpired(
+                            "Mallss Nexus Route refresh token was expired or revoked by the server. "
+                            "Sign in again with /provider, then restart the gateway."
+                        ) from exc
+                    raise
+
+                next_access = str(payload.get("access_token") or "")
+                next_refresh = str(payload.get("refresh_token") or "")
+                if not next_access or not next_refresh:
+                    raise RuntimeError("OAuth refresh did not return rotated access and refresh tokens.")
+                now = time.time()
+                saved.update({
+                    "access_token": next_access,
+                    "refresh_token": next_refresh,
+                    "expires_at": now + int(payload.get("expires_in") or 3600),
+                    "refresh_expires_at": now + int(payload.get("refresh_expires_in") or 2592000),
+                    "user": payload.get("user") if isinstance(payload.get("user"), dict) else saved.get("user", {}),
+                    "needs_reauth": False,
+                })
+                saved.pop("auth_error", None)
+                saved.pop("auth_error_at", None)
+                self._save(saved)
+                return next_access
 
     async def logout(self) -> None:
-        saved = self._load()
-        refresh_token = str(saved.get("refresh_token") or "")
-        try:
-            if refresh_token:
-                await self._post_form("/auth/oauth/revoke", {
-                    "client_id": CLIENT_ID,
-                    "token": refresh_token,
-                    "token_type_hint": "refresh_token",
-                })
-        finally:
-            self.store_path.unlink(missing_ok=True)
+        async with self._refresh_lock:
+            async with self._store_lock():
+                saved = self._load()
+                refresh_token = str(saved.get("refresh_token") or "")
+                try:
+                    if refresh_token and not saved.get("needs_reauth"):
+                        await self._post_form("/auth/oauth/revoke", {
+                            "client_id": CLIENT_ID,
+                            "token": refresh_token,
+                            "token_type_hint": "refresh_token",
+                        })
+                finally:
+                    self.store_path.unlink(missing_ok=True)
