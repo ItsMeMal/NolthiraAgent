@@ -40,6 +40,20 @@ else
     esac
 fi
 
+# Rust/PyO3 builds on Android require the device's Android API level.
+if [ "$IS_TERMUX" -eq 1 ]; then
+    if [ -z "${ANDROID_API_LEVEL:-}" ] && command -v getprop >/dev/null 2>&1; then
+        ANDROID_API_LEVEL="$(getprop ro.build.version.sdk 2>/dev/null || true)"
+    fi
+    if ! [[ "${ANDROID_API_LEVEL:-}" =~ ^[0-9]+$ ]]; then
+        printf "${RED}  [X] Could not detect Android API level required by native Python dependencies.\\n${NC}"
+        printf "${YELLOW}      Check that Android's getprop command is available, or set ANDROID_API_LEVEL manually.\\n${NC}"
+        exit 1
+    fi
+    export ANDROID_API_LEVEL
+    printf "${GREEN}  [OK] Android API level: ${ANDROID_API_LEVEL}\\n${NC}"
+fi
+
 # Bootstrap Termux packages before checking Python or Git.
 if [ "$IS_TERMUX" -eq 1 ]; then
     if ! command -v pkg >/dev/null 2>&1; then
