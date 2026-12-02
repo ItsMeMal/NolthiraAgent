@@ -58,22 +58,23 @@ class OAuthSessionExpired(RuntimeError):
 IS_TERMUX = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
 
 
-def _print_authorization_instructions(url: str, callback_port: int) -> None:
-    """Always show a usable manual OAuth URL and remote-browser callback guidance."""
+def _print_authorization_instructions(url: str, user_code: str) -> None:
+    """Print the device sign-in URL and short code for use on any browser-capable device."""
     print()
-    print("Mallss Nexus Route account login")
-    print("Open this fresh, one-time URL in a browser:")
+    print("Mallss Nexus Route · Device authorization")
+    print("1. Open this URL on any device with a browser:")
     print(url)
-    print("Keep Nolthira running until the browser returns to its local callback.")
-    print("For a remote Linux/VPS over SSH, run this on your local computer first:")
-    print(f"  ssh -L {callback_port}:127.0.0.1:{callback_port} <user>@<server>")
-    print("Then open the URL above in your local browser. Keep the SSH tunnel and Nolthira running.")
-    print("If this URL expires, run /auth reconnect to generate a new one.")
+    print()
+    print("2. Enter this one-time code when prompted:")
+    print(f"   {user_code}")
+    print()
+    print("Keep Nolthira running while it waits for approval.")
+    print("No localhost callback or SSH tunnel is required.")
     print()
 
 
 def _open_authorization_url(url: str) -> bool:
-    """Open the OAuth page only when a browser-launch mechanism is available."""
+    """Best-effort browser launch; remote shells always use the printed device URL."""
     if IS_TERMUX:
         opener = shutil.which("termux-open-url")
         if opener:
@@ -89,8 +90,16 @@ def _open_authorization_url(url: str) -> bool:
             except (OSError, subprocess.SubprocessError):
                 return False
         return False
-    # webbrowser.open() can return True in headless Linux after spawning xdg-open,
-    # even though the user has no accessible browser window.
+    remote_session = bool(
+        os.environ.get("SSH_CLIENT")
+        or os.environ.get("SSH_TTY")
+        or os.environ.get("CODESPACES")
+        or os.environ.get("CLOUD_SHELL")
+        or os.environ.get("GITPOD_WORKSPACE_ID")
+        or os.environ.get("REPL_ID")
+    )
+    if remote_session:
+        return False
     if os.name != "nt" and not (
         os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     ):
@@ -218,121 +227,87 @@ class NexusRouteOAuth:
             raise RuntimeError("OAuth server returned an invalid token response.")
         return payload
 
-    async def login(self, timeout: int = 240) -> Dict[str, Any]:
-        """Open the first-party authorization page and complete a loopback PKCE exchange."""
-        state = _b64url(secrets.token_bytes(32))
-        verifier = _b64url(secrets.token_bytes(48))
-        challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-        callback_result: asyncio.Future[Dict[str, str]] = asyncio.get_running_loop().create_future()
-
-        async def handle_callback(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            try:
-                request_line = (await asyncio.wait_for(reader.readline(), timeout=10)).decode("latin-1").strip()
-                parts = request_line.split()
-                target = parts[1] if len(parts) >= 2 else "/"
-                while True:
-                    header = await asyncio.wait_for(reader.readline(), timeout=5)
-                    if header in (b"\r\n", b"\n", b""):
-                        break
-                parsed = urllib.parse.urlsplit(target)
-                query = urllib.parse.parse_qs(parsed.query)
-                result = {
-                    "path": parsed.path,
-                    "state": (query.get("state") or [""])[0],
-                    "code": (query.get("code") or [""])[0],
-                    "error": (query.get("error") or [""])[0],
-                }
-                if parsed.path != "/oauth/callback":
-                    body, status = b"Invalid OAuth callback. Close this tab.", "404 Not Found"
-                elif result["state"] != state:
-                    body, status = b"OAuth state validation failed. Return to Nolthira Agent.", "400 Bad Request"
-                    if not callback_result.done():
-                        callback_result.set_exception(RuntimeError("OAuth state validation failed."))
-                elif result["error"]:
-                    body, status = b"Authorization was not completed. Return to Nolthira Agent.", "400 Bad Request"
-                    if not callback_result.done():
-                        callback_result.set_exception(RuntimeError("Authorization was denied or cancelled: " + result["error"]))
-                elif result["code"]:
-                    body, status = b"Account connected. You can close this browser tab.", "200 OK"
-                    if not callback_result.done():
-                        callback_result.set_result(result)
-                else:
-                    body, status = b"OAuth callback did not include an authorization code.", "400 Bad Request"
-                    if not callback_result.done():
-                        callback_result.set_exception(RuntimeError("OAuth callback did not include an authorization code."))
-                writer.write(
-                    f"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                    f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".encode("ascii") + body
-                )
-                await writer.drain()
-            except Exception as exc:
-                if not callback_result.done():
-                    callback_result.set_exception(exc)
-            finally:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except Exception:
-                    pass
-
-        server = await asyncio.start_server(handle_callback, host="127.0.0.1", port=0)
-        port = int(server.sockets[0].getsockname()[1])
-        redirect_uri = f"http://127.0.0.1:{port}/oauth/callback"
-        query = urllib.parse.urlencode({
+    async def login(self, timeout: int = 600) -> Dict[str, Any]:
+        """Complete OAuth Device Authorization Grant without a loopback callback."""
+        device = await self._post_form("/auth/oauth/device/code", {
             "client_id": CLIENT_ID,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
             "scope": SCOPE,
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
         })
-        authorize_url = self.base_url + "/auth/oauth/authorize?" + query
-        try:
-            # Always expose the current one-time URL. webbrowser.open() may report
-            # success while opening an inaccessible/headless browser on Linux.
-            _print_authorization_instructions(authorize_url, port)
-            opened = await asyncio.to_thread(_open_authorization_url, authorize_url)
-            if opened:
-                print("A browser launch was requested. Use the URL printed above if that window is unavailable.")
-            else:
-                print("No browser was auto-detected. Copy the URL above into a browser on this machine.")
-            try:
-                callback = await asyncio.wait_for(
-                    callback_result,
-                    timeout=max(30, min(int(timeout), 600)),
-                )
-            except asyncio.TimeoutError as exc:
-                raise RuntimeError(
-                    "OAuth login timed out before the browser returned to Nolthira. "
-                    "Run /auth reconnect to generate a fresh authorization link."
-                ) from exc
-        finally:
-            server.close()
-            await server.wait_closed()
+        device_code = str(device.get("device_code") or "")
+        user_code = str(device.get("user_code") or "")
+        verification_url = str(
+            device.get("verification_uri_complete")
+            or device.get("verification_uri")
+            or ""
+        )
+        if not device_code or not user_code or not verification_url:
+            raise RuntimeError("OAuth device-code response is missing required fields.")
 
-        payload = await self._post_form("/auth/oauth/token", {
-            "grant_type": "authorization_code",
-            "client_id": CLIENT_ID,
-            "code": callback["code"],
-            "redirect_uri": redirect_uri,
-            "code_verifier": verifier,
-        })
-        access_token = str(payload.get("access_token") or "")
-        refresh_token = str(payload.get("refresh_token") or "")
+        expires_in = max(30, min(int(device.get("expires_in") or timeout), 1800))
+        interval = max(1, min(int(device.get("interval") or 5), 30))
+        _print_authorization_instructions(verification_url, user_code)
+
+        opened = await asyncio.to_thread(_open_authorization_url, verification_url)
+        if opened:
+            print("A browser launch was requested. The URL and code above can also be used on another device.")
+        else:
+            print("Browser auto-open is unavailable here. Use the URL and code above on another device.")
+
+        deadline = time.monotonic() + min(expires_in, max(30, int(timeout)))
+        token_payload: Optional[Dict[str, Any]] = None
+        print(f"Waiting for approval (polling every {interval}s)...")
+        while time.monotonic() < deadline:
+            await asyncio.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+            if time.monotonic() >= deadline:
+                break
+            try:
+                token_payload = await self._post_form("/auth/oauth/token", {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "client_id": CLIENT_ID,
+                    "device_code": device_code,
+                })
+                break
+            except OAuthHTTPError as exc:
+                error_code = (exc.error_code or str(exc)).strip().lower()
+                if error_code == "authorization_pending":
+                    continue
+                if error_code == "slow_down":
+                    interval = min(interval + 5, 30)
+                    continue
+                if error_code in ("access_denied", "authorization_declined"):
+                    raise RuntimeError("Mallss Nexus Route login was denied in the browser.") from exc
+                if error_code in ("expired_token", "invalid_grant"):
+                    raise RuntimeError("Mallss Nexus Route device code expired. Run /auth reconnect to request a new code.") from exc
+                if exc.status_code == 429 or 500 <= exc.status_code <= 599:
+                    interval = min(max(interval * 2, 5), 30)
+                    continue
+                raise
+
+        if token_payload is None:
+            raise RuntimeError(
+                "Timed out waiting for Mallss Nexus Route approval. "
+                "Run /auth reconnect to generate a fresh device code."
+            )
+
+        access_token = str(token_payload.get("access_token") or "")
+        refresh_token = str(token_payload.get("refresh_token") or "")
         if not access_token or not refresh_token:
             raise RuntimeError("OAuth server did not return both access and refresh tokens.")
+
         now = time.time()
         saved = {
             "access_token": access_token,
             "refresh_token": refresh_token,
-            "expires_at": now + int(payload.get("expires_in") or 3600),
-            "refresh_expires_at": now + int(payload.get("refresh_expires_in") or 2592000),
-            "user": payload.get("user") if isinstance(payload.get("user"), dict) else {},
+            "expires_at": now + int(token_payload.get("expires_in") or 3600),
+            "refresh_expires_at": now + int(token_payload.get("refresh_expires_in") or 2592000),
+            "user": token_payload.get("user") if isinstance(token_payload.get("user"), dict) else {},
+            "auth_method": "device_code",
+            "grant_obtained_at": now,
         }
         async with self._refresh_lock:
             async with self._store_lock():
                 self._save(saved)
+        print("Mallss Nexus Route login successful.")
         return saved
 
     async def get_access_token(
