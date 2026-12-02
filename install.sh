@@ -266,7 +266,7 @@ if [ "$IS_TERMUX" -eq 1 ]; then
     # proc-macro/build-script crates, so pydantic-core cannot compile from source.
     # Prefer the matching Android wheel from the Termux User Repository (TUR).
     if ! "${VENV_PYTHON}" -m pip install \
-        --extra-index-url https://termux-user-repository.github.io/pypi/ \
+        --extra-index-url https://eutalix.github.io/android-pydantic-core/ \
         --only-binary=pydantic-core \
         -r "${ENGINE_DIR}/requirements-termux.txt"; then
         printf "${RED}  [X] Termux dependency installation failed.\n${NC}"
