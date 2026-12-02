@@ -509,28 +509,90 @@ class ModelHealthCache:
 
 
 def _inspect_provider_model_status(m_dict: Dict[str, Any]) -> Tuple[Optional[str], str]:
-    """Inspect metadata fields from provider /models response for explicit active/down state."""
+    """Read model health from both top-level metadata and nested router providers."""
     if not isinstance(m_dict, dict):
         return None, ""
 
+    def classify(value: Any) -> Optional[str]:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        low = value.strip().lower()
+        if low in _DOWN_STATUS_VALUES:
+            return "down"
+        if low in _ACTIVE_STATUS_VALUES:
+            return "active"
+        return None
+
+    # Explicit model-level status takes precedence over provider-level details.
     for key in ("status", "state", "health", "availability", "provider_status"):
-        val = m_dict.get(key)
-        if isinstance(val, str) and val.strip():
-            low = val.strip().lower()
-            if low in _DOWN_STATUS_VALUES:
-                return "down", f"Provider status: {val}"
-            if low in _ACTIVE_STATUS_VALUES:
-                return "active", f"Provider status: {val}"
+        value = m_dict.get(key)
+        status = classify(value)
+        if status:
+            return status, f"Model status: {value}"
 
     for bool_false_key in ("active", "is_active", "enabled", "is_enabled", "available", "is_available", "healthy", "online"):
-        if bool_false_key in m_dict and m_dict[bool_false_key] is False:
+        if m_dict.get(bool_false_key) is False:
             return "down", f"Provider {bool_false_key}=false"
 
     for bool_true_key in ("down", "is_down", "disabled", "deprecated", "is_deprecated", "offline"):
-        if bool_true_key in m_dict and m_dict[bool_true_key] is True:
+        if m_dict.get(bool_true_key) is True:
             return "down", f"Provider {bool_true_key}=true"
 
+    # Routers may expose upstream health as providers[].model_health.status.
+    # One healthy upstream keeps the model available even if another upstream is down.
+    provider_statuses: List[Tuple[str, str]] = []
+    providers = m_dict.get("providers")
+    if isinstance(providers, list):
+        for provider in providers:
+            if not isinstance(provider, dict):
+                continue
+            model_health = provider.get("model_health")
+            if not isinstance(model_health, dict):
+                continue
+            value = model_health.get("status")
+            status = classify(value)
+            if status:
+                label = str(provider.get("name") or provider.get("provider") or provider.get("id") or "provider")
+                reason = str(model_health.get("reason") or model_health.get("message") or value)
+                provider_statuses.append((status, f"{label}: {reason}"))
+
+    if any(status == "active" for status, _ in provider_statuses):
+        return "active", next(reason for status, reason in provider_statuses if status == "active")
+    if provider_statuses and all(status == "down" for status, _ in provider_statuses):
+        return "down", "; ".join(reason for _, reason in provider_statuses)[:160]
+
     return None, ""
+
+
+def _is_model_unavailable_message(value: str) -> bool:
+    low = str(value or "").lower()
+    return any(phrase in low for phrase in (
+        "model not found",
+        "model does not exist",
+        "does not exist",
+        "no such model",
+        "unknown model",
+        "model is down",
+        "model unavailable",
+        "model is unavailable",
+        "model disabled",
+        "model is disabled",
+        "model offline",
+        "model is offline",
+        "decommissioned",
+        "deprecated model",
+        "no available providers",
+    ))
+
+
+def _is_transient_cached_down(reason: str) -> bool:
+    """Ignore legacy cached results caused by temporary server/network failures."""
+    low = str(reason or "").lower()
+    return (
+        low.startswith("http 5")
+        or low.startswith("connection failed")
+        or low in {"probe error", "network error", "timeout"}
+    )
 
 
 async def _probe_model_health(
@@ -540,7 +602,7 @@ async def _probe_model_health(
     model_id: str,
     use_x_api_key: bool = False,
 ) -> Tuple[str, str]:
-    """Probe {target_base}/chat/completions lightly to test if model is aktif or down/mati."""
+    """Probe a model without treating transient router/network errors as a dead model."""
     url = f"{target_base}/chat/completions"
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
@@ -561,39 +623,43 @@ async def _probe_model_health(
     try:
         resp = await client.post(url, headers=headers, json=payload)
         code = resp.status_code
+        body_text = (resp.text or "")[:2000]
 
         if code == 200:
             try:
                 body = resp.json()
                 if isinstance(body, dict) and body.get("error") and not body.get("choices"):
-                    err_txt = str(body.get("error")).lower()
-                    if any(w in err_txt for w in ("down", "unavailable", "offline", "disabled", "not found", "does not exist", "maintenance", "no available")):
-                        return "down", f"API error: {str(body.get('error'))[:80]}"
-                    return "unchecked", "API returned non-fatal error"
+                    err_txt = str(body.get("error"))
+                    if _is_model_unavailable_message(err_txt):
+                        return "down", f"API error: {err_txt[:80]}"
+                    return "unchecked", "API returned a non-fatal error"
             except Exception:
                 pass
             return "active", "200 OK"
 
-        body_text = (resp.text or "").lower()
-
-        if code in (404, 410, 500, 502, 503, 504) or 520 <= code <= 530:
-            return "down", f"HTTP {code}"
+        if _is_model_unavailable_message(body_text):
+            return "down", f"HTTP {code}: model unavailable"
 
         if code == 400:
-            if any(w in body_text for w in ("not found", "does not exist", "no such model", "unknown model", "model is down", "unavailable", "disabled", "offline", "decommissioned", "deprecated")):
-                return "down", "HTTP 400: model unavailable"
-            if any(w in body_text for w in ("max_tokens", "max_completion_tokens", "temperature", "unsupported parameter")):
-                return "active", "Endpoint OK (param hint)"
-            return "unchecked", "HTTP 400"
+            low = body_text.lower()
+            if any(w in low for w in ("max_tokens", "max_completion_tokens", "temperature", "unsupported parameter")):
+                return "active", "Endpoint OK (unsupported probe parameter)"
+            return "unchecked", "HTTP 400 (request rejected; model health inconclusive)"
 
-        if code in (401, 403, 429):
-            return "unchecked", f"HTTP {code} (auth/rate-limit)"
+        if code in (401, 403):
+            return "unchecked", f"HTTP {code} (authentication/permission)"
+        if code == 429:
+            return "unchecked", "HTTP 429 (rate limited)"
+        if code in (404, 410):
+            return "unchecked", f"HTTP {code} (endpoint/model response inconclusive)"
+        if 500 <= code <= 599 or 520 <= code <= 530:
+            return "unchecked", f"HTTP {code} (temporary provider/server error)"
 
         return "unchecked", f"HTTP {code}"
-    except (httpx.TimeoutException, httpx.ConnectError) as exc:
-        return "down", f"Connection failed: {type(exc).__name__}"
-    except Exception:
-        return "unchecked", "Probe error"
+    except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, httpx.TransportError) as exc:
+        return "unchecked", f"Temporary connection error: {type(exc).__name__}"
+    except Exception as exc:
+        return "unchecked", f"Probe error: {type(exc).__name__}"
 
 
 class ProviderManager:
@@ -881,11 +947,14 @@ class ProviderManager:
                                         continue
 
                                     cached = None if force_refresh else cache.get(target_base, info.id, today_str=today_str)
+                                    if cached and cached.get("status") == "down" and _is_transient_cached_down(cached.get("reason", "")):
+                                        # Older versions cached network/5xx failures as down for the whole day.
+                                        cached = None
                                     if cached:
                                         c_status = cached.get("status", "unchecked")
                                         c_reason = cached.get("reason", "")
                                         if c_status == "down":
-                                            # Already confirmed down today -> exclude until tomorrow (besoknya)
+                                            # Only explicit model-level failures remain excluded for today.
                                             stats["down_excluded"] += 1
                                             stats["down_models"].append(info.id)
                                             continue
