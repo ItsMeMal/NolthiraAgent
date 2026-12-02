@@ -39,7 +39,7 @@ SLASH_COMMANDS = [
     ("/plugins", "View loaded modular plugins from plugins/ directory", "Plugins"),
     ("/github", "GitHub App — repos, PRs, issues, diff, comment, review (/github help)", "GitHub"),
     ("/team", "AI-Team — spawn & manage a team of specialized AI sub-agents (/team help)", "Team"),
-    ("/gateway", "Configure or run Telegram, Discord & WhatsApp gateways (/gateway setup|start|stop)", "Gateway"),
+    ("/gateway", "Configure persistent messaging gateway workers (/gateway setup|start|status|stop|restart)", "Gateway"),
     ("/bot", "Alias for /gateway", "Gateway"),
     ("/security", "View security guardrails, command sandbox & safety policy", "Security"),
     ("/computer", "Inspect GUI automation status or capture screenshot (/computer screenshot)", "Computer"),
