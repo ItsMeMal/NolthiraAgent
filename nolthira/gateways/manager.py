@@ -211,6 +211,7 @@ class GatewayManager:
         target: str = "all",
         stop_event: Optional[asyncio.Event] = None,
         max_restart_delay: float = 60.0,
+        initial_started: bool = False,
     ) -> bool:
         """Keep configured gateway tasks alive and restart any that terminate unexpectedly."""
         stop_event = stop_event or asyncio.Event()
@@ -222,9 +223,10 @@ class GatewayManager:
         if not configured:
             return False
 
-        # Start every configured adapter once. The supervisor below also handles
-        # fast startup failures, which must not silently leave a daemon idle.
-        await self.start_gateway(target)
+        # Start every configured adapter once unless the caller already did so.
+        # Fast startup failures are still retried by the supervisor below.
+        if not initial_started:
+            await self.start_gateway(target)
         failures = {key: 0 for key in configured}
         next_attempt = {key: 0.0 for key in configured}
         loop = asyncio.get_running_loop()
