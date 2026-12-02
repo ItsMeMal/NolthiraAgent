@@ -113,6 +113,26 @@ class GatewayDaemonManager:
     def _pid_exists(pid: int) -> bool:
         if pid <= 0:
             return False
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+                kernel32.OpenProcess.restype = wintypes.HANDLE
+                kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+                kernel32.WaitForSingleObject.restype = wintypes.DWORD
+                kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+                handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+                if not handle:
+                    return ctypes.get_last_error() == 5  # Access denied means the PID exists.
+                try:
+                    return kernel32.WaitForSingleObject(handle, 0) == 0x00000102  # WAIT_TIMEOUT
+                finally:
+                    kernel32.CloseHandle(handle)
+            except (AttributeError, OSError):
+                pass
         try:
             os.kill(pid, 0)
             return True
@@ -261,14 +281,24 @@ class GatewayDaemonManager:
 
             pid = int(state["pid"])
             try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                self.mark_stopped(key, str(state.get("instance_id") or ""))
-                result[key] = "stopped"
-                continue
+                if os.name == "nt" and hasattr(signal, "CTRL_BREAK_EVENT"):
+                    os.kill(pid, signal.CTRL_BREAK_EVENT)
+                else:
+                    os.kill(pid, signal.SIGTERM)
             except OSError as exc:
-                result[key] = f"failed: {type(exc).__name__}: {exc}"
-                continue
+                if os.name == "nt":
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        result[key] = f"failed: {type(exc).__name__}: {exc}"
+                        continue
+                elif isinstance(exc, ProcessLookupError):
+                    self.mark_stopped(key, str(state.get("instance_id") or ""))
+                    result[key] = "stopped"
+                    continue
+                else:
+                    result[key] = f"failed: {type(exc).__name__}: {exc}"
+                    continue
 
             deadline = time.monotonic() + max(0.1, timeout)
             while time.monotonic() < deadline and self._pid_exists(pid):
