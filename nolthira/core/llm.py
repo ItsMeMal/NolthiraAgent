@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import httpx
 from typing import List, Dict, Any, Optional, Callable
@@ -43,6 +44,12 @@ def _estimate_text_tokens(value: Any) -> int:
 
 
 class _RetryableAPIError(RuntimeError):
+    def __init__(self, status_code: int, message: str):
+        self.status_code = status_code
+        super().__init__(f"API Error ({status_code}): {message}")
+
+
+class _AuthenticationAPIError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
         super().__init__(f"API Error ({status_code}): {message}")
@@ -175,6 +182,7 @@ class LLMClient:
 
         last_err: Optional[Exception] = None
         total_attempts = max(1, self.max_retries + 1)
+        auth_refresh_attempted = False
 
         for attempt in range(total_attempts):
             try:
@@ -191,6 +199,8 @@ class LLMClient:
                             url, headers, clean_messages, tools, tool_choice, _tracked_token
                         )
                         return await _finalize(streamed)
+                    except _AuthenticationAPIError:
+                        raise
                     except _RetryableAPIError as stream_retry_err:
                         if emitted[0]:
                             raise stream_retry_err
@@ -212,6 +222,39 @@ class LLMClient:
 
                 standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice)
                 return await _finalize(standard)
+
+            except _AuthenticationAPIError as e:
+                last_err = e
+                if self.token_provider is None or auth_refresh_attempted:
+                    raise RuntimeError(str(e))
+                auth_refresh_attempted = True
+                try:
+                    parameters = inspect.signature(self.token_provider).parameters
+                    supports_forced_refresh = (
+                        "force_refresh" in parameters
+                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+                    )
+                except (TypeError, ValueError):
+                    supports_forced_refresh = False
+                if not supports_forced_refresh:
+                    raise RuntimeError(
+                        "Provider rejected the access token (HTTP 401), but this provider does not "
+                        "support forced OAuth refresh. Reconnect the provider."
+                    ) from e
+                try:
+                    refreshed_key = await self.token_provider(
+                        force_refresh=True,
+                        rejected_token=self.api_key,
+                    )
+                except Exception as refresh_error:
+                    raise RuntimeError(
+                        f"Provider authentication could not be renewed after HTTP 401: {refresh_error}"
+                    ) from refresh_error
+                if not isinstance(refreshed_key, str) or not refreshed_key.strip():
+                    raise RuntimeError("Provider authentication refresh returned an empty access token.") from e
+                self.api_key = refreshed_key
+                headers["Authorization"] = f"Bearer {refreshed_key}"
+                continue
 
             except _RetryableAPIError as e:
                 last_err = e
@@ -281,6 +324,8 @@ class LLMClient:
                     err_msg = err_obj.get("message", error_body) if isinstance(err_obj, dict) else str(err_obj)
                 except Exception:
                     err_msg = error_body
+                if response.status_code in (401, 403):
+                    raise _AuthenticationAPIError(response.status_code, err_msg)
                 if _is_retryable_status(response.status_code):
                     raise _RetryableAPIError(response.status_code, err_msg)
                 raise RuntimeError(f"API Error ({response.status_code}): {err_msg}")
@@ -290,6 +335,8 @@ class LLMClient:
                 err_obj = data["error"]
                 err_msg = err_obj.get("message", str(err_obj)) if isinstance(err_obj, dict) else str(err_obj)
                 err_code = int(err_obj.get("code", 502)) if isinstance(err_obj, dict) and str(err_obj.get("code", "")).isdigit() else 502
+                if err_code in (401, 403):
+                    raise _AuthenticationAPIError(err_code, err_msg)
                 if _is_retryable_status(err_code):
                     raise _RetryableAPIError(err_code, err_msg)
                 raise RuntimeError(f"API Error ({err_code}): {err_msg}")
@@ -338,6 +385,8 @@ class LLMClient:
                         err_msg = err_obj.get("message", err_text) if isinstance(err_obj, dict) else str(err_obj)
                     except Exception:
                         err_msg = err_text
+                    if resp.status_code in (401, 403):
+                        raise _AuthenticationAPIError(resp.status_code, err_msg)
                     if _is_retryable_status(resp.status_code):
                         raise _RetryableAPIError(resp.status_code, err_msg)
                     raise RuntimeError(f"API Error ({resp.status_code}): {err_msg}")
