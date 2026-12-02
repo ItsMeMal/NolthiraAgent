@@ -321,12 +321,12 @@ class NexusRouteOAuth:
                 saved = self._load()
                 if not saved:
                     raise OAuthSessionExpired(
-                        "No Mallss Nexus Route account session. Sign in again with /provider."
+                        "No Mallss Nexus Route account session. Use /provider to sign in."
                     )
                 if saved.get("needs_reauth"):
                     raise OAuthSessionExpired(
                         "Mallss Nexus Route session was rejected by the authorization server. "
-                        "Sign in again with /provider."
+                        "Use /provider to sign in again."
                     )
 
                 now = time.time()
