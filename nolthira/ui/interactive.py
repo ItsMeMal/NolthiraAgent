@@ -1212,7 +1212,7 @@ async def interactive_gateway_setup(session: PromptSession, env_path: Path) -> O
             os.environ[k] = v
         ProviderManager.update_env_file(updates, env_path)
         console.print(f"\n  [bold #22c55e]✔ Saved {choice.capitalize()} gateway config to .env![/bold #22c55e]")
-        console.print(f"  [dim]Run [bold #00ffd7]/gateway start {choice}[/bold #00ffd7] to start listening now, or [bold #00ffd7]nolthira --gateway[/bold #00ffd7] in daemon mode.[/dim]\n")
+        console.print(f"  [dim]Run [bold #00ffd7]/gateway start {choice}[/bold #00ffd7] to launch a persistent background worker. Use [bold #00ffd7]nolthira --gateway {choice}[/bold #00ffd7] only for foreground debugging.[/dim]\n")
     else:
         console.print("\n  [dim]No changes made.[/dim]\n")
 
