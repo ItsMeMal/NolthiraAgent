@@ -630,12 +630,16 @@ async def main_async():
         mode_id=agent.mode,
     )
 
-    # Optional auto-start gateways if configured in .env
+    # Optional auto-start uses detached workers so gateways survive CLI exit.
     if os.getenv("GATEWAY_AUTO_START", "false").lower() in ("true", "1", "yes"):
         try:
-            await gateway_manager.start_gateway("all")
-        except Exception:
-            pass
+            from .gateways.daemon import GatewayDaemonManager
+            auto_results = GatewayDaemonManager().start("all")
+            active_auto = [name for name, status in auto_results.items() if status in ("started", "already_running")]
+            if active_auto:
+                console.print(f"  [dim]Detached gateways active: {', '.join(active_auto)}[/dim]")
+        except Exception as exc:
+            console.print(f"  [yellow]Gateway auto-start warning: {type(exc).__name__}: {exc}[/yellow]")
 
     # Start background Cron execution runner
     cron_scheduler.start_runner(_cron_executor, on_complete=_cron_notify, poll_interval=5.0)
@@ -1226,17 +1230,28 @@ async def main_async():
                     target = parts[2].lower() if len(parts) > 2 else "all"
                     if sub == "setup":
                         await interactive_gateway_setup(session, env_path)
-                    elif sub == "start":
-                        console.print(f"\n  [dim cyan]⠋ Starting messaging gateway ({target})...[/dim cyan]")
-                        res = await gateway_manager.start_gateway(target)
-                        render_gateway_card(gateway_manager.get_statuses())
-                        if not any(v in ("started", "already_running") for v in res.values()):
-                            console.print("  [yellow]Tip: Run [bold #00ffd7]/gateway setup[/bold #00ffd7] to configure your bot token first.[/yellow]\n")
-                    elif sub == "stop":
-                        await gateway_manager.stop_gateway(target)
-                        console.print(f"\n  [bold #22c55e]✔ Stopped gateway ({target}).[/bold #22c55e]\n")
+                    elif sub in ("start", "status", "stop", "restart"):
+                        from .gateways.daemon import GatewayDaemonManager
+                        daemon = GatewayDaemonManager()
+                        if sub in ("stop", "restart"):
+                            # Also stop any gateway left running inside an older interactive process.
+                            await gateway_manager.stop_gateway(target)
+                        result = getattr(daemon, sub)(target)
+                        console.print(f"\n  [bold #00ffd7]Gateway {sub.title()} · {target}[/bold #00ffd7]")
+                        for platform, status in result.items():
+                            style = "green" if status in ("started", "already_running", "running") else (
+                                "yellow" if status == "not_configured" else (
+                                    "dim" if status in ("stopped", "not_running") else "red"
+                                )
+                            )
+                            state = daemon._read_state(platform)
+                            pid = f" [dim](PID {state.get('pid')})[/dim]" if state and status in ("started", "already_running", "running") else ""
+                            console.print(f"  [{style}]● {platform:<9} {status}[/{style}]{pid}")
+                        if sub in ("start", "restart"):
+                            console.print(f"  [dim]Logs: {daemon.log_dir}[/dim]")
+                        console.print()
                     else:
-                        render_gateway_card(gateway_manager.get_statuses())
+                        console.print("  [dim]Usage: /gateway setup|start|status|stop|restart [all|telegram|discord|whatsapp|slack|email][/dim]\n")
                     continue
                 elif cmd in ("/security", "/safe", "/guard"):
                     render_security_card()
