@@ -83,7 +83,7 @@ class GatewayMemoryIsolationTests(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_todo_is_scoped_per_chat_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch("nolthira.tools.todo.config.NOLTHIRA_HOME", root):
+            with patch("nolthira.gateways.commands.config.NOLTHIRA_HOME", root):
                 gateway = TestGateway(
                     llm_client=CapturingLLM(),
                     memory=SQLiteMemory(root / "memory.db"),
