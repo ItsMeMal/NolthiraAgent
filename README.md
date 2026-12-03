@@ -113,7 +113,7 @@ Nolthira includes built-in profiles for hosted inference providers and local run
 | Hugging Face Inference Providers | `https://router.huggingface.co/v1` | `HF_TOKEN` |
 | Amazon Bedrock Mantle | `https://bedrock-mantle.us-east-1.api.aws/v1` | `AWS_BEDROCK_API_KEY` |
 
-The catalog discovers models from the selected provider's `/models` endpoint where available; it does not depend on a stale hard-coded model list. When connecting a provider, Nolthira saves its provider-specific credential and also updates the active `OPENAI_API_KEY` / `OPENAI_API_BASE` values used by the current runtime. Existing provider-specific credentials are preferred when reconnecting.
+The catalog discovers models from the selected provider's `/models` endpoint where available; it does not depend on a stale hard-coded model list. **Automatic model failover** uses that same catalog: after the primary model exhausts its retry budget, Nolthira discovers up to five other compatible models from the active provider and tries them in sequence. No manual fallback list or `/fallback add` command is required. OAuth-backed providers use their current bearer session for catalog discovery. When connecting a provider, Nolthira saves its provider-specific credential and also updates the active `OPENAI_API_KEY` / `OPENAI_API_BASE` values used by the current runtime. Existing provider-specific credentials are preferred when reconnecting.
 
 For regional services, the provider wizard lets you override the default base URL. This is important for Bedrock (the default profile is us-east-1) and Alibaba Model Studio (the default is the Singapore DashScope endpoint); use an endpoint and API key from the same region. Hugging Face model IDs may include a provider suffix such as `:novita` or a routing suffix such as `:fastest`.
 
@@ -169,7 +169,6 @@ NOLTHIRA_TEMPERATURE=0.7
 Type `/` in the prompt for real-time autocomplete:
 
 * `/models` or `/model` — Select active model via interactive arrow-key selector (`↑`/`↓`)
-* `/fallback` — Configure an ordered same-provider failover chain: `set model-a,model-b`, `add model-id`, `remove model-id`, or `clear`. Fallback starts only after the active model exhausts its retry budget.
 * `/provider` or `/connect` — Switch or connect AI router via interactive menu
 * `/resume` — Browse and resume past conversation sessions (`↑`/`↓`)
 * `/computer` — Inspect GUI automation status, screen resolution, or capture screenshot (`/computer screenshot`)

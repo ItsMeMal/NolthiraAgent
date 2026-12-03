@@ -2,7 +2,10 @@ import unittest
 
 import httpx
 
+from unittest.mock import AsyncMock, patch
+
 from nolthira.providers.manager import (
+    ProviderManager, ProviderProfile,
     _inspect_provider_model_status,
     _is_transient_cached_down,
     _probe_model_health,
@@ -42,6 +45,31 @@ class ModelHealthMetadataTests(unittest.TestCase):
         self.assertTrue(_is_transient_cached_down("HTTP 503"))
         self.assertTrue(_is_transient_cached_down("Connection failed: TimeoutException"))
         self.assertFalse(_is_transient_cached_down("Model status: disabled"))
+
+
+class ModelCatalogOAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_model_catalog_uses_oauth_bearer_token(self):
+        async def token_provider():
+            return "oauth-access-token"
+
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.get.return_value = httpx.Response(200, json={"data": [{"id": "backup-chat-model"}]})
+
+        with patch("nolthira.providers.manager.httpx.AsyncClient", return_value=mock_client):
+            models, _ = await ProviderManager.get_models_with_health(
+                provider=ProviderProfile(
+                    id="mallss_nexus_route", name="Mallss Nexus Route",
+                    default_base="https://router.example/v1", env_key="", description="test",
+                ),
+                api_base="https://router.example/v1",
+                token_provider=token_provider,
+                check_health=False,
+            )
+
+        headers = mock_client.get.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer oauth-access-token")
+        self.assertEqual([model.id for model in models], ["backup-chat-model"])
 
 
 class ModelHealthProbeTests(unittest.IsolatedAsyncioTestCase):

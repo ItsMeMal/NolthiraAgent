@@ -1,6 +1,8 @@
 import asyncio
 import inspect
 import json
+import re
+import time
 import httpx
 from typing import List, Dict, Any, Optional, Callable
 
@@ -106,7 +108,7 @@ class LLMClient:
         token_provider: Optional[Callable[[], Any]] = None,
         on_usage: Optional[Callable[[Dict[str, Any]], None]] = None,
         context_window: int = 0,
-        fallback_models: Optional[List[str]] = None,
+        fallback_model_provider: Optional[Callable[[], Any]] = None,
     ):
         self.api_key = api_key
         self.api_base = api_base.rstrip("/")
@@ -116,10 +118,12 @@ class LLMClient:
         self.token_provider = token_provider
         self.on_usage = on_usage
         self.context_window = max(0, int(context_window or 0))
-        self.fallback_models = list(dict.fromkeys(
-            str(item).strip() for item in (fallback_models or [])
-            if str(item).strip() and str(item).strip() != str(model).strip()
-        ))[:5]
+        self.fallback_model_provider = fallback_model_provider
+        self._fallback_models_cache: List[str] = []
+        self._fallback_models_cache_at = 0.0
+        self._fallback_models_cache_key = ""
+        self._fallback_cache_ttl = 300.0
+        self._fallback_discovery_lock = asyncio.Lock()
         self.last_usage: Dict[str, Any] = {
             "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unavailable"
         }
@@ -135,26 +139,54 @@ class LLMClient:
         on_token: Optional[Callable[[str], None]] = None,
         on_retry: Optional[Callable[[int, int, str], None]] = None,
     ) -> Dict[str, Any]:
-        """Try the primary model, then the configured same-provider fallback chain."""
+        """Try the primary model, then discover same-provider alternatives automatically."""
         primary_model = self.model
-        candidates = [primary_model] + [
-            model for model in self.fallback_models
-            if model and model != primary_model
-        ]
-        if len(candidates) == 1:
-            return await self._chat_completion_with_retries(
-                messages, tools, tool_choice, on_token, on_retry
-            )
+        primary_emitted = [False]
 
-        original_context_window = self.context_window
-        attempted: List[str] = []
+        def _track_primary(token: str) -> None:
+            if token and token.strip():
+                primary_emitted[0] = True
+            if on_token:
+                on_token(token)
+
         try:
-            for index, model_id in enumerate(candidates):
-                self.model = model_id
-                self.context_window = original_context_window if index == 0 else 0
+            return await self._chat_completion_with_retries(
+                messages, tools, tool_choice,
+                _track_primary if on_token else None,
+                on_retry,
+                model_id=primary_model,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as primary_error:
+            # Do not append another model's response after any part of the primary
+            # answer has already been streamed to the terminal.
+            if primary_emitted[0] or not self._should_try_model_failover(primary_error):
+                raise
+
+            fallback_models = await self._discover_fallback_models(primary_model)
+            if not fallback_models:
+                raise RuntimeError(
+                    f"Primary model '{primary_model}' exhausted its retries, but no compatible "
+                    f"alternative models were discovered from the active provider. Last error: {primary_error}"
+                ) from primary_error
+
+            attempted = [primary_model]
+            last_error: Exception = primary_error
+            for index, fallback_model in enumerate(fallback_models, 1):
+                if on_retry:
+                    try:
+                        on_retry(
+                            index,
+                            len(fallback_models),
+                            f"Primary retries exhausted; automatic failover to {fallback_model}",
+                        )
+                    except Exception:
+                        pass
+
                 emitted_tokens = [False]
 
-                def _tracked_token(token: str) -> None:
+                def _track_fallback(token: str) -> None:
                     if token and token.strip():
                         emitted_tokens[0] = True
                     if on_token:
@@ -165,35 +197,95 @@ class LLMClient:
                         messages,
                         tools,
                         tool_choice,
-                        _tracked_token if on_token else None,
+                        _track_fallback if on_token else None,
                         on_retry,
+                        model_id=fallback_model,
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    attempted.append(model_id)
-                    # Never append a second model's answer to a partially streamed first answer.
-                    if emitted_tokens[0]:
+                    attempted.append(fallback_model)
+                    last_error = exc
+                    if emitted_tokens[0] or not self._should_try_model_failover(exc):
                         raise
-                    if index >= len(candidates) - 1:
-                        detail = " -> ".join(attempted)
-                        raise RuntimeError(
-                            f"All configured models failed ({detail}). Last error: {exc}"
-                        ) from exc
-                    next_model = candidates[index + 1]
-                    if on_retry:
-                        try:
-                            on_retry(
-                                index + 1,
-                                len(candidates) - 1,
-                                f"All retries failed for {model_id}; switching to fallback {next_model}",
-                            )
-                        except Exception:
-                            pass
-            raise RuntimeError("Model failover ended without a result.")
-        finally:
-            self.model = primary_model
-            self.context_window = original_context_window
+
+            raise RuntimeError(
+                f"Automatic model failover exhausted: {' -> '.join(attempted)}. "
+                f"Last error: {last_error}"
+            ) from last_error
+
+    @staticmethod
+    def _should_try_model_failover(error: Exception) -> bool:
+        """Do not waste other models when the provider credential itself is rejected."""
+        message = str(error).lower()
+        if re.search(r"api error \\((401|403)\\)", message):
+            return False
+        if any(term in message for term in (
+            "invalid api key", "authentication could not be renewed",
+            "access token", "provider authentication",
+        )):
+            return False
+        if isinstance(error, (
+            httpx.TimeoutException, httpx.ConnectError,
+            httpx.RemoteProtocolError, httpx.TransportError,
+        )):
+            return True
+        if "network error after retries" in message:
+            return True
+        status_match = re.search(r"api error \\((\\d{3})\\)", message)
+        if status_match:
+            status = int(status_match.group(1))
+            if status in (404, 408, 409, 422, 429) or status >= 500:
+                return True
+            if status == 400 and any(term in message for term in (
+                "model not found", "unknown model", "model unavailable",
+                "unsupported model", "model does not exist", "no such model",
+            )):
+                return True
+        return False
+
+    async def _discover_fallback_models(self, primary_model: str) -> List[str]:
+        """Read the active provider's live model catalog only after primary retries fail."""
+        cache_key = f"{self.api_base}|{primary_model}"
+        now = time.monotonic()
+        async with self._fallback_discovery_lock:
+            if (
+                self._fallback_models_cache_key == cache_key
+                and now - self._fallback_models_cache_at < self._fallback_cache_ttl
+            ):
+                cached = list(self._fallback_models_cache)
+            else:
+                cached: List[str] = []
+                if self.fallback_model_provider is not None:
+                    try:
+                        discovered = await asyncio.wait_for(
+                            self.fallback_model_provider(),
+                            timeout=10.0,
+                        )
+                        candidates = discovered if isinstance(discovered, (list, tuple)) else []
+                        non_chat = re.compile(
+                            r"(?:embedding|rerank|whisper|transcri(?:be|ption)|"
+                            r"\\btts\\b|text-to-speech|moderation|image-generation|image-gen)",
+                            re.IGNORECASE,
+                        )
+                        seen = {primary_model}
+                        for candidate in candidates:
+                            model_id = getattr(candidate, "id", candidate)
+                            model_id = str(model_id or "").strip()
+                            if not model_id or model_id in seen or non_chat.search(model_id):
+                                continue
+                            seen.add(model_id)
+                            cached.append(model_id)
+                            if len(cached) >= 5:
+                                break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        cached = []
+                self._fallback_models_cache = list(cached)
+                self._fallback_models_cache_at = time.monotonic()
+                self._fallback_models_cache_key = cache_key
+        return [model for model in cached if model != primary_model]
 
     async def _chat_completion_with_retries(
         self,
@@ -202,13 +294,16 @@ class LLMClient:
         tool_choice: str = "auto",
         on_token: Optional[Callable[[str], None]] = None,
         on_retry: Optional[Callable[[int, int, str], None]] = None,
+        model_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Send one model's chat completion with retries, telemetry and refreshable credentials."""
+        """Send one selected model's chat completion with retries and refreshable credentials."""
         if self.token_provider is not None:
             refreshed_key = await self.token_provider()
             if not isinstance(refreshed_key, str) or not refreshed_key.strip():
                 raise RuntimeError("Provider authentication returned an empty access token.")
             self.api_key = refreshed_key
+        request_model = str(model_id or self.model)
+        request_context_window = self.context_window if request_model == self.model else 0
         url = f"{self.api_base}/chat/completions"
         headers = {
             "Content-Type": "application/json",
@@ -242,8 +337,8 @@ class LLMClient:
             self.last_usage = {
                 **usage,
                 "source": source,
-                "model": self.model,
-                "context_window": self.context_window,
+                "model": request_model,
+                "context_window": request_context_window,
                 "session": dict(self.session_usage),
             }
             if self.on_usage:
@@ -269,7 +364,7 @@ class LLMClient:
 
                     try:
                         streamed = await self._stream_completion(
-                            url, headers, clean_messages, tools, tool_choice, _tracked_token
+                            url, headers, clean_messages, tools, tool_choice, _tracked_token, model_id=request_model
                         )
                         return await _finalize(streamed)
                     except _AuthenticationAPIError:
@@ -279,7 +374,7 @@ class LLMClient:
                             raise stream_retry_err
                         # On final attempt, give non-streaming one shot before failing
                         if attempt >= total_attempts - 1:
-                            standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice)
+                            standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice, model_id=request_model)
                             return await _finalize(standard)
                         raise stream_retry_err
                     except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, httpx.TransportError):
@@ -290,10 +385,10 @@ class LLMClient:
                         if emitted[0]:
                             raise stream_err
                         # Stream unsupported or returned 400 -> fallback immediately to non-streaming
-                        standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice)
+                        standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice, model_id=request_model)
                         return await _finalize(standard)
 
-                standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice)
+                standard = await self._standard_completion(url, headers, clean_messages, tools, tool_choice, model_id=request_model)
                 return await _finalize(standard)
 
             except _AuthenticationAPIError as e:
@@ -377,9 +472,10 @@ class LLMClient:
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]],
         tool_choice: str,
+        model_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "model": self.model,
+            "model": str(model_id or self.model),
             "messages": messages,
             "temperature": self.temperature,
         }
@@ -430,9 +526,10 @@ class LLMClient:
         tools: Optional[List[Dict[str, Any]]],
         tool_choice: str,
         on_token: Callable[[str], None],
+        model_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "model": self.model,
+            "model": str(model_id or self.model),
             "messages": messages,
             "temperature": self.temperature,
             "stream": True,

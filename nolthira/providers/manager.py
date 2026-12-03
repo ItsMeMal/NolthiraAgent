@@ -828,6 +828,7 @@ class ProviderManager:
         api_key: str = "",
         api_base: str = "",
         check_health: bool = True,
+        token_provider: Optional[Any] = None,
         force_refresh: bool = False,
         health_cache_path: Optional[Path] = None,
         today_str: Optional[str] = None,
@@ -852,7 +853,14 @@ class ProviderManager:
 
         # Never borrow credentials from a different provider during discovery.
         candidate_keys: List[str] = []
-        if api_key and api_key != "your_api_key_here":
+        if token_provider is not None:
+            try:
+                access_token = str(await token_provider() or "").strip()
+                if access_token:
+                    candidate_keys.append(access_token)
+            except Exception:
+                pass
+        if api_key and api_key != "your_api_key_here" and api_key not in candidate_keys:
             candidate_keys.append(api_key)
         if provider.env_key:
             provider_env_key = os.getenv(provider.env_key, "").strip()
