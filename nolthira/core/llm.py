@@ -106,6 +106,7 @@ class LLMClient:
         token_provider: Optional[Callable[[], Any]] = None,
         on_usage: Optional[Callable[[Dict[str, Any]], None]] = None,
         context_window: int = 0,
+        fallback_models: Optional[List[str]] = None,
     ):
         self.api_key = api_key
         self.api_base = api_base.rstrip("/")
@@ -115,6 +116,10 @@ class LLMClient:
         self.token_provider = token_provider
         self.on_usage = on_usage
         self.context_window = max(0, int(context_window or 0))
+        self.fallback_models = list(dict.fromkeys(
+            str(item).strip() for item in (fallback_models or [])
+            if str(item).strip() and str(item).strip() != str(model).strip()
+        ))[:5]
         self.last_usage: Dict[str, Any] = {
             "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "source": "unavailable"
         }
@@ -130,7 +135,75 @@ class LLMClient:
         on_token: Optional[Callable[[str], None]] = None,
         on_retry: Optional[Callable[[int, int, str], None]] = None,
     ) -> Dict[str, Any]:
-        """Send chat completion request with token telemetry and refreshable credentials."""
+        """Try the primary model, then the configured same-provider fallback chain."""
+        primary_model = self.model
+        candidates = [primary_model] + [
+            model for model in self.fallback_models
+            if model and model != primary_model
+        ]
+        if len(candidates) == 1:
+            return await self._chat_completion_with_retries(
+                messages, tools, tool_choice, on_token, on_retry
+            )
+
+        original_context_window = self.context_window
+        attempted: List[str] = []
+        try:
+            for index, model_id in enumerate(candidates):
+                self.model = model_id
+                self.context_window = original_context_window if index == 0 else 0
+                emitted_tokens = [False]
+
+                def _tracked_token(token: str) -> None:
+                    if token and token.strip():
+                        emitted_tokens[0] = True
+                    if on_token:
+                        on_token(token)
+
+                try:
+                    return await self._chat_completion_with_retries(
+                        messages,
+                        tools,
+                        tool_choice,
+                        _tracked_token if on_token else None,
+                        on_retry,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    attempted.append(model_id)
+                    # Never append a second model's answer to a partially streamed first answer.
+                    if emitted_tokens[0]:
+                        raise
+                    if index >= len(candidates) - 1:
+                        detail = " -> ".join(attempted)
+                        raise RuntimeError(
+                            f"All configured models failed ({detail}). Last error: {exc}"
+                        ) from exc
+                    next_model = candidates[index + 1]
+                    if on_retry:
+                        try:
+                            on_retry(
+                                index + 1,
+                                len(candidates) - 1,
+                                f"All retries failed for {model_id}; switching to fallback {next_model}",
+                            )
+                        except Exception:
+                            pass
+            raise RuntimeError("Model failover ended without a result.")
+        finally:
+            self.model = primary_model
+            self.context_window = original_context_window
+
+    async def _chat_completion_with_retries(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: str = "auto",
+        on_token: Optional[Callable[[str], None]] = None,
+        on_retry: Optional[Callable[[int, int, str], None]] = None,
+    ) -> Dict[str, Any]:
+        """Send one model's chat completion with retries, telemetry and refreshable credentials."""
         if self.token_provider is not None:
             refreshed_key = await self.token_provider()
             if not isinstance(refreshed_key, str) or not refreshed_key.strip():

@@ -31,6 +31,18 @@ class ProviderConfigStoreTests(unittest.TestCase):
             self.assertEqual(active["api_key"], "secret")
             self.assertEqual(active["model"], "test-model")
 
+    def test_fallback_chain_is_persisted_and_preserved_when_profile_is_saved_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProviderConfigStore(Path(tmp) / "providers.json")
+            store.save_profile("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "key", "primary")
+            self.assertEqual(
+                store.set_fallback_models("openrouter", ["backup-a", "backup-b", "backup-a", "primary"]),
+                ["backup-a", "backup-b"],
+            )
+            store.save_profile("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "new-key", "primary")
+            reopened = ProviderConfigStore(Path(tmp) / "providers.json")
+            self.assertEqual(reopened.get_fallback_models("openrouter"), ["backup-a", "backup-b"])
+
     def test_custom_provider_id_is_stable_and_endpoint_sensitive(self):
         first = custom_provider_id("My Router", "https://router.example/v1")
         self.assertEqual(first, custom_provider_id("My Router", "https://router.example/v1/"))

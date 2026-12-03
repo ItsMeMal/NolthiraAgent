@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable
 
 from .llm import LLMClient, sanitize_messages
+from .tool_protocol import parse_legacy_xml_tool_calls
 from .modes import get_mode, AgentMode
 from ..memory import SQLiteMemory
 from ..skills import SkillManager
@@ -662,6 +663,16 @@ class NolthiraAgent:
 
                 content = response_msg.get("content")
                 tool_calls = response_msg.get("tool_calls")
+
+                # Some compatible models emit legacy XML-style tool calls as assistant text.
+                # Convert only explicit invoke markers that resolve to an enabled tool schema.
+                if not tool_calls and content:
+                    legacy_result = parse_legacy_xml_tool_calls(content, tools_schema)
+                    if legacy_result is not None:
+                        content, tool_calls = legacy_result
+                        response_msg = dict(response_msg)
+                        response_msg["content"] = content
+                        response_msg["tool_calls"] = tool_calls
 
                 # Ensure every tool_call has a stable ID before saving assistant turn
                 if tool_calls:

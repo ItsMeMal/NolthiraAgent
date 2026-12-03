@@ -396,7 +396,8 @@ async def main_async():
         api_key=config.API_KEY,
         api_base=config.API_BASE,
         model=model_name,
-        temperature=config.TEMPERATURE
+        temperature=config.TEMPERATURE,
+        fallback_models=provider_store.get_fallback_models(provider_store.get_active_provider_id()),
     )
 
     # Restore first-party Mallss Nexus Route OAuth automatically when it is the active endpoint.
@@ -930,6 +931,7 @@ async def main_async():
                     args_m = text.lower().split()[1:]
                     force_chk = any(a in ("check", "refresh", "--check", "--refresh") for a in args_m)
                     await interactive_select_model(session, llm, env_path, force_check=force_chk)
+                    llm.fallback_models = provider_store.get_fallback_models(provider_store.get_active_provider_id())
                     ui_controller.update_model(llm.model)
                     continue
                 elif cmd in ("/provider", "/providers", "/connect"):
@@ -944,6 +946,7 @@ async def main_async():
                         console.print("  [dim]Use /provider to open the provider list. Select Custom Router there to add one.[/dim]\n")
                     else:
                         await interactive_select_provider(session, llm, env_path)
+                    llm.fallback_models = provider_store.get_fallback_models(provider_store.get_active_provider_id())
                     ui_controller.update_model(llm.model)
                     continue
                 elif cmd in ("/tools", "/tool"):
@@ -990,6 +993,53 @@ async def main_async():
                         console.print("  [dim]No completed model request has usage data yet.\n[/dim]")
                     else:
                         render_token_usage(llm.last_usage)
+                    continue
+                elif cmd in ("/fallback", "/failover"):
+                    parts = text.strip().split(maxsplit=2)
+                    action = parts[1].lower() if len(parts) > 1 else "list"
+                    provider_id = provider_store.get_active_provider_id()
+                    profile = provider_store.get_active_profile() or {}
+                    current = provider_store.get_fallback_models(provider_id)
+
+                    if not provider_id:
+                        console.print("  [yellow]No active provider profile. Select one with /provider first.[/yellow]\\n")
+                    elif action in ("list", "status"):
+                        console.print(f"\\n  [bold #38bdf8]Model Failover · {profile.get('name', provider_id)}[/bold #38bdf8]")
+                        console.print(f"  [dim]Primary: {llm.model}[/dim]")
+                        if current:
+                            for index, fallback_model in enumerate(current, 1):
+                                console.print(f"    [yellow]{index}.[/yellow] {fallback_model}")
+                        else:
+                            console.print("  [dim]No fallback models configured.[/dim]")
+                        console.print("  [dim]/fallback set model-a,model-b · /fallback add model-id · /fallback remove model-id · /fallback clear[/dim]\\n")
+                    elif action == "clear":
+                        llm.fallback_models = provider_store.set_fallback_models(provider_id, [])
+                        console.print("  [bold #22c55e]✔ Model fallback chain cleared.[/bold #22c55e]\\n")
+                    elif action in ("set", "add", "remove"):
+                        if len(parts) < 3 or not parts[2].strip():
+                            console.print(f"  [yellow]Usage: /fallback {action} model-id[,model-id...][/yellow]\\n")
+                            continue
+                        requested = [item.strip() for item in parts[2].replace(";", ",").split(",") if item.strip()]
+                        if action == "set":
+                            updated = requested
+                        elif action == "add":
+                            updated = current + [item for item in requested if item not in current]
+                        else:
+                            to_remove = set(requested)
+                            updated = [item for item in current if item not in to_remove]
+                        if llm.model in updated:
+                            console.print("  [yellow]The primary model cannot also be a fallback.[/yellow]\\n")
+                            continue
+                        try:
+                            llm.fallback_models = provider_store.set_fallback_models(provider_id, updated)
+                            if llm.fallback_models:
+                                console.print("  [bold #22c55e]✔ Fallback chain saved:[/bold #22c55e] " + " → ".join(llm.fallback_models) + "\\n")
+                            else:
+                                console.print("  [bold #22c55e]✔ Fallback chain is empty.[/bold #22c55e]\\n")
+                        except ValueError as exc:
+                            console.print(f"  [bold red]Fallback configuration error:[/bold red] {exc}\\n")
+                    else:
+                        console.print("  [yellow]Usage: /fallback [list|set <model-a,model-b>|add <model>|remove <model>|clear][/yellow]\\n")
                     continue
                 elif cmd.startswith("/auth"):
                     parts = text.strip().split()

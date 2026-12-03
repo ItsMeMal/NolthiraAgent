@@ -169,6 +169,7 @@ NOLTHIRA_TEMPERATURE=0.7
 Type `/` in the prompt for real-time autocomplete:
 
 * `/models` or `/model` — Select active model via interactive arrow-key selector (`↑`/`↓`)
+* `/fallback` — Configure an ordered same-provider failover chain: `set model-a,model-b`, `add model-id`, `remove model-id`, or `clear`. Fallback starts only after the active model exhausts its retry budget.
 * `/provider` or `/connect` — Switch or connect AI router via interactive menu
 * `/resume` — Browse and resume past conversation sessions (`↑`/`↓`)
 * `/computer` — Inspect GUI automation status, screen resolution, or capture screenshot (`/computer screenshot`)

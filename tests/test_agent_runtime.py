@@ -103,6 +103,23 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         )
         return agent, memory, registry
 
+    async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
+        legacy_tool_text = (
+            "fake_tool\\n</invoke>\\n"
+            "<fake_tool><argkey>value</argkey><argvalue>called from XML</argvalue></fake_tool>"
+        )
+        llm = ScriptedLLM([
+            {"role": "assistant", "content": legacy_tool_text},
+            {"role": "assistant", "content": "The tool executed successfully."},
+        ])
+        agent, memory, registry = self.make_agent(llm)
+
+        result = await agent.run("Read the requested files.")
+
+        self.assertEqual(result, "The tool executed successfully.")
+        self.assertEqual(registry.calls, [("fake_tool", {"value": "called from XML"})])
+        self.assertFalse(any("<argkey>" in str(msg.get("content", "")) for msg in memory.messages))
+
     async def test_tool_call_narration_is_not_mistaken_for_final_answer(self):
         llm = ScriptedLLM([
             tool_call(content="I found the issue. I am checking the file now."),

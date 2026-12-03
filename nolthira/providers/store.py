@@ -158,6 +158,8 @@ class ProviderConfigStore:
             "is_local": bool(is_local),
             "protocol": str(protocol or "unverified"),
             "auth_type": str(auth_type or "api_key"),
+            "fallback_models": list(previous.get("fallback_models") or [])
+            if isinstance(previous.get("fallback_models"), list) else [],
         }
         providers[provider_id] = profile
         if activate:
@@ -216,3 +218,31 @@ class ProviderConfigStore:
             return
         profile["model"] = str(model).strip()
         self._write(data)
+
+    def set_fallback_models(self, provider_id: str, models: List[str]) -> List[str]:
+        """Persist an ordered fallback chain for one provider's active endpoint."""
+        data = self._read()
+        profile = data["providers"].get(provider_id)
+        if not isinstance(profile, dict):
+            raise ValueError("Provider profile was not found.")
+        if not isinstance(models, list):
+            raise ValueError("Fallback models must be supplied as a list.")
+        primary = str(profile.get("model") or "").strip()
+        normalized: List[str] = []
+        for item in models:
+            model = str(item or "").strip()
+            if not model or model == primary or model in normalized:
+                continue
+            normalized.append(model)
+        if len(normalized) > 5:
+            raise ValueError("At most five fallback models can be configured.")
+        profile["fallback_models"] = normalized
+        self._write(data)
+        return list(normalized)
+
+    def get_fallback_models(self, provider_id: Optional[str]) -> List[str]:
+        if not provider_id:
+            return []
+        profile = self.get_profile(provider_id) or {}
+        models = profile.get("fallback_models", [])
+        return [str(item).strip() for item in models if str(item).strip()] if isinstance(models, list) else []
