@@ -218,7 +218,7 @@ class LLMClient:
     def _should_try_model_failover(error: Exception) -> bool:
         """Do not waste other models when the provider credential itself is rejected."""
         message = str(error).lower()
-        if re.search(r"api error \\((401|403)\\)", message):
+        if re.search(r"api error \((401|403)\)", message):
             return False
         if any(term in message for term in (
             "invalid api key", "authentication could not be renewed",
@@ -232,7 +232,7 @@ class LLMClient:
             return True
         if "network error after retries" in message:
             return True
-        status_match = re.search(r"api error \\((\\d{3})\\)", message)
+        status_match = re.search(r"api error \((\d{3})\)", message)
         if status_match:
             status = int(status_match.group(1))
             if status in (404, 408, 409, 422, 429) or status >= 500:
@@ -265,7 +265,7 @@ class LLMClient:
                         candidates = discovered if isinstance(discovered, (list, tuple)) else []
                         non_chat = re.compile(
                             r"(?:embedding|rerank|whisper|transcri(?:be|ption)|"
-                            r"\\btts\\b|text-to-speech|moderation|image-generation|image-gen)",
+                            r"\btts\b|text-to-speech|moderation|image-generation|image-gen)",
                             re.IGNORECASE,
                         )
                         seen = {primary_model}
@@ -283,7 +283,7 @@ class LLMClient:
                     except Exception:
                         cached = []
                 self._fallback_models_cache = list(cached)
-                self._fallback_models_cache_at = time.monotonic()
+                self._fallback_models_cache_at = time.monotonic() if cached else 0.0
                 self._fallback_models_cache_key = cache_key
         return [model for model in cached if model != primary_model]
 

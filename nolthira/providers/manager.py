@@ -828,11 +828,11 @@ class ProviderManager:
         api_key: str = "",
         api_base: str = "",
         check_health: bool = True,
-        token_provider: Optional[Any] = None,
         force_refresh: bool = False,
         health_cache_path: Optional[Path] = None,
         today_str: Optional[str] = None,
         max_probes: int = 24,
+        token_provider: Optional[Any] = None,
     ) -> Tuple[List[ModelInfo], Dict[str, Any]]:
         """
         Fetch live models from {api_base}/models, classify health (active / down / unchecked),
