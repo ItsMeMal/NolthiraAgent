@@ -70,6 +70,9 @@ class GatewayManager:
         max_steps: int = config.MAX_STEPS,
         on_log: Optional[Callable[[str, str], None]] = None,
         toolset_manager: Optional[Any] = None,
+        cron_scheduler: Optional[Any] = None,
+        mcp_manager: Optional[Any] = None,
+        plugin_manager: Optional[Any] = None,
     ):
         self.on_log = on_log
         self.toolset_manager = toolset_manager
@@ -82,12 +85,18 @@ class GatewayManager:
             self.toolset_manager.apply(scoped, profile=profile)
             return scoped
 
+        gateway_services = {
+            "cron_scheduler": cron_scheduler,
+            "mcp_manager": mcp_manager,
+            "plugin_manager": plugin_manager,
+            "toolset_manager": self.toolset_manager,
+        }
         self.gateways: Dict[str, BaseGateway] = {
-            "telegram": TelegramGateway(llm_client, memory, skill_manager, _registry_for("telegram"), soul_path, max_steps, on_log=on_log),
-            "discord": DiscordGateway(llm_client, memory, skill_manager, _registry_for("discord"), soul_path, max_steps, on_log=on_log),
-            "whatsapp": WhatsAppGateway(llm_client, memory, skill_manager, _registry_for("whatsapp"), soul_path, max_steps, on_log=on_log),
-            "slack": SlackGateway(llm_client, memory, skill_manager, _registry_for("slack"), soul_path, max_steps, on_log=on_log),
-            "email": EmailGateway(llm_client, memory, skill_manager, _registry_for("email"), soul_path, max_steps, on_log=on_log),
+            "telegram": TelegramGateway(llm_client, memory, skill_manager, _registry_for("telegram"), soul_path, max_steps, on_log=on_log, **gateway_services),
+            "discord": DiscordGateway(llm_client, memory, skill_manager, _registry_for("discord"), soul_path, max_steps, on_log=on_log, **gateway_services),
+            "whatsapp": WhatsAppGateway(llm_client, memory, skill_manager, _registry_for("whatsapp"), soul_path, max_steps, on_log=on_log, **gateway_services),
+            "slack": SlackGateway(llm_client, memory, skill_manager, _registry_for("slack"), soul_path, max_steps, on_log=on_log, **gateway_services),
+            "email": EmailGateway(llm_client, memory, skill_manager, _registry_for("email"), soul_path, max_steps, on_log=on_log, **gateway_services),
         }
         self._tasks: Dict[str, asyncio.Task] = {}
         self._start_lock = asyncio.Lock()

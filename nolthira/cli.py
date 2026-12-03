@@ -477,6 +477,9 @@ async def main_async():
         max_steps=config.MAX_STEPS,
         on_log=_gateway_logger,
         toolset_manager=toolset_manager,
+        cron_scheduler=cron_scheduler,
+        mcp_manager=mcp_manager,
+        plugin_manager=plugin_manager,
     )
     gateway_manager.register_tools(registry)
 

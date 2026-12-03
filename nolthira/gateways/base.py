@@ -95,6 +95,10 @@ class BaseGateway(ABC):
         soul_path: Path = config.SOUL_PATH,
         max_steps: int = config.MAX_STEPS,
         on_log: Optional[Callable[[str, str], None]] = None,
+        cron_scheduler: Optional[Any] = None,
+        mcp_manager: Optional[Any] = None,
+        plugin_manager: Optional[Any] = None,
+        toolset_manager: Optional[Any] = None,
     ):
         self.llm = llm_client
         self.memory = memory
@@ -103,6 +107,12 @@ class BaseGateway(ABC):
         self.soul_path = soul_path
         self.max_steps = max_steps
         self.on_log = on_log
+        self.cron_scheduler = cron_scheduler
+        self.mcp_manager = mcp_manager
+        self.plugin_manager = plugin_manager
+        self.toolset_manager = toolset_manager
+        from .commands import GatewayCommandRouter
+        self.command_router = GatewayCommandRouter(self)
 
         self.running: bool = False
         self.identity: str = ""
@@ -228,6 +238,11 @@ class BaseGateway(ABC):
 
         cmd = text.lower().split()[0]
 
+        # Route CLI command equivalents before treating message text as an AI prompt.
+        command_reply = await self.command_router.handle(msg, text, cmd)
+        if command_reply is not None:
+            return command_reply
+
         if cmd in ("/stop", "/cancel", "/interrupt"):
             active_task = self._active_tasks.get(msg.chat_id)
             if active_task and not active_task.done():
@@ -243,18 +258,26 @@ class BaseGateway(ABC):
                 f"User ID: `{msg.user_id}`\n"
                 f"Session: `{self.get_session_id(msg.chat_id)}`\n\n"
                 f"*📋 Commands:*\n"
-                f"• `/stop` · `/cancel` — Interrupt active AI response\n"
+                f"• `/stop` · `/cancel` — Interrupt the active AI response\n"
+                f"• `/redirect <prompt>` — Cancel current turn; send replacement next\n"
+                f"• `/steer` · `/queue` — Live controls are CLI-only; gateway messages are serialized\n"
                 f"• `/new` · `/reset` · `/clear` — Fresh conversation context\n"
-                f"• `/status` — Runtime telemetry\n"
-                f"• `/model [id]` — Show or switch active model\n"
+                f"• `/mode [id]` — Change agent mode\n"
+                f"• `/models` · `/model [id]` — List or switch model\n"
+                f"• `/provider` — List, inspect, or switch provider\n"
                 f"• `/fallback` — Automatic model failover status\n"
-                f"• `/memory [n]` — Recent memories (default 10)\n"
-                f"• `/skills` — Loaded skills list\n"
-                f"• `/tools` — Available tools list\n"
-                f"• `/config` — Active configuration\n"
-                f"• `/sessions` — Active sessions\n"
-                f"• `/github` — GitHub App (repos/PRs/issues)\n"
-                f"• `/team` — AI-Team multi-agent (/team help)\n"
+                f"• `/tokens` · `/usage` — Token and context usage\n"
+                f"• `/auth [status|reconnect|logout]` — Provider account session\n"
+                f"• `/status` · `/config` — Runtime status and config\n"
+                f"• `/memory` · `/sessions` · `/resume <id>` · `/rename <title>`\n"
+                f"• `/skills` · `/tools` · `/toolsets` — Agent tools and profiles\n"
+                f"• `/todo` · `/cron` — Task plans and scheduled jobs\n"
+                f"• `/mcp` · `/plugins` — Extensions and MCP servers\n"
+                f"• `/computer` · `/security` · `/sandbox` — Runtime controls\n"
+                f"• `/gateway` — Inspect/manage gateway workers\n"
+                f"• `/github` · `/team` — GitHub App and AI Team\n"
+                f"• `/update check` — Check for updates\n"
+                f"• `/setup` · `/mascot` — Terminal-only interactive features\n"
                 f"• `/help` — This menu\n\n"
                 f"Send any message to chat with Nolthira!"
             )
@@ -295,7 +318,7 @@ class BaseGateway(ABC):
             lines.append("\nUsage: `/mode <auto|plan|code|ask|turbo>`")
             return "\n".join(lines)
 
-        if cmd == "/model":
+        if cmd in ("/model", "/models"):
             parts = text.split(maxsplit=1)
             if len(parts) >= 2:
                 # Switch model
@@ -305,9 +328,10 @@ class BaseGateway(ABC):
                 return f"✔ Switched to `{new_model}`"
             # List available models
             try:
-                provider = ProviderManager.detect_active_provider(config.API_BASE)
+                provider = ProviderManager.detect_active_provider(self.llm.api_base)
                 models, stats = await ProviderManager.get_models_with_health(
-                    provider, api_key=config.API_KEY, api_base=config.API_BASE
+                    provider, api_key=self.llm.api_key, api_base=self.llm.api_base,
+                    check_health=False, token_provider=getattr(self.llm, "token_provider", None)
                 )
                 current = self.llm.model
                 lines = [f"🤖 *Available Models* (active: `{current}`)\n"]
@@ -412,17 +436,20 @@ class BaseGateway(ABC):
             except Exception as e:
                 return f"❌ Config error: {e}"
 
-        if cmd == "/sessions":
+        if cmd in ("/sessions", "/history"):
             try:
-                sessions = list(self._session_map.items())
+                prefix = f"{self.platform_name}_{msg.chat_id}"
+                sessions = [row for row in self.memory.list_sessions(limit=100)
+                            if row.get("id") == prefix or str(row.get("id", "")).startswith(prefix + "_")]
                 if not sessions:
-                    return "📂 No active sessions yet."
-                lines = [f"📂 *Active Sessions ({len(sessions)}):*"]
-                for key, sid in sessions[-10:]:
-                    lines.append(f"• `{sid}`")
+                    return "📂 No saved sessions for this chat yet."
+                lines = [f"📂 *Your Chat Sessions ({len(sessions)}):*"]
+                for row in sessions[:15]:
+                    lines.append(f"• `{row['id']}` — {row.get('title') or 'Untitled'}")
+                lines.append("\nUse `/resume <session-id>` to switch this chat to one of your sessions.")
                 return "\n".join(lines)
             except Exception as e:
-                return f"❌ Sessions error: {e}"
+                return f"Session error: {e}"
 
         if cmd == "/github" or text.startswith("/github "):
             from nolthira.github_app.commands import handle_github_command, HELP_TEXT

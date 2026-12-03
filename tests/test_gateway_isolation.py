@@ -62,6 +62,45 @@ class ExpiredOAuthLLM:
 
 
 class GatewayMemoryIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_help_exposes_cli_command_families(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gateway = TestGateway(
+                llm_client=CapturingLLM(),
+                memory=SQLiteMemory(root / "memory.db"),
+                skill_manager=SkillManager(root / ".skills", extra_dirs=[]),
+                registry=ToolRegistry(),
+                soul_path=root / "missing-SOUL.md",
+            )
+            help_text = await gateway.process_message(GatewayMessage(
+                platform="test", user_id="user-1", chat_id="chat-1", text="/help"
+            ))
+            for command in ("/provider", "/tokens", "/auth", "/mcp", "/plugins", "/todo",
+                            "/cron", "/gateway", "/security", "/computer", "/toolsets",
+                            "/resume", "/rename", "/sandbox", "/update", "/setup", "/mascot"):
+                self.assertIn(command, help_text)
+
+    async def test_gateway_todo_is_scoped_per_chat_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("nolthira.tools.todo.config.NOLTHIRA_HOME", root):
+                gateway = TestGateway(
+                    llm_client=CapturingLLM(),
+                    memory=SQLiteMemory(root / "memory.db"),
+                    skill_manager=SkillManager(root / ".skills", extra_dirs=[]),
+                    registry=ToolRegistry(),
+                    soul_path=root / "missing-SOUL.md",
+                )
+                first = await gateway.process_message(GatewayMessage(
+                    platform="test", user_id="user-1", chat_id="chat-1", text="/todo add first chat task"
+                ))
+                second = await gateway.process_message(GatewayMessage(
+                    platform="test", user_id="user-1", chat_id="chat-2", text="/todo list"
+                ))
+                self.assertIn("Added task", first)
+                self.assertIn("No tasks in this chat session", second)
+
+
     async def test_gateway_help_includes_automatic_model_fallback_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
