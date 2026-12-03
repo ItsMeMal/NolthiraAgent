@@ -9,6 +9,82 @@ import httpx
 from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list
 
 
+TELEGRAM_BOT_COMMANDS = [
+    {"command": "start", "description": "Mulai atau buka Nolthira"},
+    {"command": "help", "description": "Tampilkan semua command Nolthira"},
+    {"command": "stop", "description": "Hentikan proses AI yang sedang berjalan"},
+    {"command": "cancel", "description": "Alias untuk stop"},
+    {"command": "interrupt", "description": "Hentikan giliran AI saat ini"},
+    {"command": "redirect", "description": "Batalkan giliran dan ganti instruksi"},
+    {"command": "steer", "description": "Kirim arahan ke proses aktif"},
+    {"command": "queue", "description": "Lihat antrean pesan"},
+    {"command": "new", "description": "Mulai sesi percakapan baru"},
+    {"command": "reset", "description": "Reset konteks percakapan"},
+    {"command": "clear", "description": "Bersihkan konteks sesi"},
+    {"command": "mode", "description": "Lihat atau ubah mode agent"},
+    {"command": "modes", "description": "Alias untuk mode"},
+    {"command": "model", "description": "Lihat atau ganti model aktif"},
+    {"command": "models", "description": "Lihat daftar model provider"},
+    {"command": "provider", "description": "Lihat atau ganti provider AI"},
+    {"command": "providers", "description": "Alias untuk provider"},
+    {"command": "connect", "description": "Alias untuk provider"},
+    {"command": "auth", "description": "Status atau pengelolaan login akun"},
+    {"command": "fallback", "description": "Status automatic model failover"},
+    {"command": "failover", "description": "Alias untuk fallback"},
+    {"command": "tokens", "description": "Lihat penggunaan token"},
+    {"command": "usage", "description": "Alias untuk tokens"},
+    {"command": "status", "description": "Lihat status runtime Nolthira"},
+    {"command": "info", "description": "Alias untuk status"},
+    {"command": "config", "description": "Lihat konfigurasi runtime"},
+    {"command": "settings", "description": "Alias untuk config"},
+    {"command": "env", "description": "Alias untuk config"},
+    {"command": "memory", "description": "Lihat dan kelola memory"},
+    {"command": "mem", "description": "Alias untuk memory"},
+    {"command": "sessions", "description": "Daftar sesi percakapan"},
+    {"command": "history", "description": "Alias untuk sessions"},
+    {"command": "resume", "description": "Lanjutkan sesi percakapan"},
+    {"command": "restore", "description": "Alias untuk resume"},
+    {"command": "rename", "description": "Ubah nama sesi percakapan"},
+    {"command": "skills", "description": "Daftar skills yang tersedia"},
+    {"command": "skill", "description": "Alias untuk skills"},
+    {"command": "tools", "description": "Daftar tools aktif"},
+    {"command": "tool", "description": "Alias untuk tools"},
+    {"command": "toolsets", "description": "Lihat atau ubah profil toolset"},
+    {"command": "toolset", "description": "Alias untuk toolsets"},
+    {"command": "todo", "description": "Kelola daftar tugas sesi"},
+    {"command": "cron", "description": "Lihat dan kelola scheduled jobs"},
+    {"command": "tasks", "description": "Alias untuk cron"},
+    {"command": "mcp", "description": "Kelola MCP servers"},
+    {"command": "servers", "description": "Alias untuk mcp"},
+    {"command": "plugins", "description": "Daftar plugin yang tersedia"},
+    {"command": "plugin", "description": "Alias untuk plugins"},
+    {"command": "github", "description": "Perintah integrasi GitHub"},
+    {"command": "team", "description": "Kelola AI Team dan sub-agent"},
+    {"command": "gateway", "description": "Status dan kontrol gateway"},
+    {"command": "gateways", "description": "Alias untuk gateway"},
+    {"command": "bot", "description": "Alias untuk gateway"},
+    {"command": "security", "description": "Lihat status keamanan"},
+    {"command": "safe", "description": "Alias untuk security"},
+    {"command": "guard", "description": "Alias untuk security"},
+    {"command": "computer", "description": "Status atau screenshot komputer"},
+    {"command": "gui", "description": "Alias untuk computer"},
+    {"command": "screen", "description": "Alias untuk computer"},
+    {"command": "sandbox", "description": "Lihat atau ganti execution backend"},
+    {"command": "update", "description": "Cek update Nolthira"},
+    {"command": "upgrade", "description": "Alias untuk update"},
+    {"command": "setup", "description": "Buka setup lewat terminal lokal"},
+    {"command": "onboarding", "description": "Alias untuk setup"},
+    {"command": "mascot", "description": "Pengaturan mascot lewat terminal lokal"},
+]
+
+TELEGRAM_COMMAND_SCOPES = (
+    {"type": "default"},
+    {"type": "all_private_chats"},
+    {"type": "all_group_chats"},
+    {"type": "all_chat_administrators"},
+)
+
+
 class TelegramGateway(BaseGateway):
     """Telegram Bot API long-polling gateway adapter (zero external SDK required)."""
 
@@ -17,6 +93,7 @@ class TelegramGateway(BaseGateway):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._update_tasks = set()
+        self.command_menu_registered = False
 
     @property
     def token(self) -> str:
@@ -31,6 +108,38 @@ class TelegramGateway(BaseGateway):
 
     def _api_url(self, method: str) -> str:
         return f"https://api.telegram.org/bot{self.token}/{method}"
+
+    async def _register_bot_commands(self, client: httpx.AsyncClient) -> bool:
+        """Publish the supported command list to Telegram's native command menu."""
+        payload = [dict(item) for item in TELEGRAM_BOT_COMMANDS]
+        errors = []
+
+        for scope in TELEGRAM_COMMAND_SCOPES:
+            try:
+                response = await client.post(
+                    self._api_url("setMyCommands"),
+                    json={"commands": payload, "scope": dict(scope)},
+                    timeout=10.0,
+                )
+                error = self._api_error(response)
+                if error:
+                    errors.append(f"{scope['type']}: {error}")
+            except Exception as exc:
+                errors.append(f"{scope['type']}: {exc}")
+
+        self.command_menu_registered = not errors
+        if errors:
+            self.log(
+                "WARN",
+                "Telegram command menu registration was incomplete: " + "; ".join(errors),
+            )
+            return False
+
+        self.log(
+            "INFO",
+            f"Registered {len(payload)} Telegram commands for default, private, group, and administrator menus",
+        )
+        return True
 
     @staticmethod
     def _api_error(response) -> Optional[str]:
@@ -208,6 +317,7 @@ class TelegramGateway(BaseGateway):
                     me_data = me_resp.json().get("result", {})
                     self.identity = f"@{me_data.get('username', 'nexus_bot')}"
                     self.log("INFO", f"Connected to Telegram as {self.identity}")
+                    await self._register_bot_commands(client)
                 else:
                     self.last_error = f"getMe failed: {me_error}"
                     self.running = False
