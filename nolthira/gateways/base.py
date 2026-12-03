@@ -247,6 +247,7 @@ class BaseGateway(ABC):
                 f"• `/new` · `/reset` · `/clear` — Fresh conversation context\n"
                 f"• `/status` — Runtime telemetry\n"
                 f"• `/model [id]` — Show or switch active model\n"
+                f"• `/fallback` — Automatic model failover status\n"
                 f"• `/memory [n]` — Recent memories (default 10)\n"
                 f"• `/skills` — Loaded skills list\n"
                 f"• `/tools` — Available tools list\n"
@@ -322,6 +323,24 @@ class BaseGateway(ABC):
                 return "\n".join(lines)
             except Exception as e:
                 return f"🤖 Active model: `{self.llm.model}`\n❌ Could not fetch model list: {e}"
+
+        if cmd in ("/fallback", "/failover"):
+            fallback_enabled = callable(getattr(self.llm, "fallback_model_provider", None))
+            if fallback_enabled:
+                return (
+                    f"🔁 *Automatic Model Failover*\n"
+                    f"• Status: *Enabled*\n"
+                    f"• Primary: `{self.llm.model}`\n"
+                    f"• Trigger: after the primary model exhausts its retries\n"
+                    f"• Candidates: up to 5 compatible models from the active provider's `/models` catalog\n"
+                    f"• Authentication failures (401/403): no model switch\n\n"
+                    f"No manual fallback list is required."
+                )
+            return (
+                f"🔁 *Automatic Model Failover*\n"
+                f"• Status: *Unavailable in this gateway runtime*\n"
+                f"The active provider's model-catalog discovery is not configured."
+            )
 
         if cmd == "/memory":
             parts = text.split(maxsplit=1)

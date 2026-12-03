@@ -62,6 +62,44 @@ class ExpiredOAuthLLM:
 
 
 class GatewayMemoryIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gateway_help_includes_automatic_model_fallback_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gateway = TestGateway(
+                llm_client=CapturingLLM(),
+                memory=SQLiteMemory(root / "memory.db"),
+                skill_manager=SkillManager(root / ".skills", extra_dirs=[]),
+                registry=ToolRegistry(),
+                soul_path=root / "missing-SOUL.md",
+            )
+            reply = await gateway.process_message(GatewayMessage(
+                platform="test", user_id="user-1", chat_id="chat-1", text="/help"
+            ))
+            self.assertIn("/fallback", reply)
+            self.assertIn("Automatic model failover status", reply)
+
+    async def test_gateway_fallback_command_reports_automatic_mode_without_manual_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            llm = CapturingLLM()
+            async def discover_models():
+                return ["backup-model"]
+            llm.fallback_model_provider = discover_models
+            gateway = TestGateway(
+                llm_client=llm,
+                memory=SQLiteMemory(root / "memory.db"),
+                skill_manager=SkillManager(root / ".skills", extra_dirs=[]),
+                registry=ToolRegistry(),
+                soul_path=root / "missing-SOUL.md",
+            )
+            reply = await gateway.process_message(GatewayMessage(
+                platform="test", user_id="user-1", chat_id="chat-1", text="/fallback"
+            ))
+            self.assertIn("Enabled", reply)
+            self.assertIn("No manual fallback list is required", reply)
+            self.assertIn("test-model", reply)
+
+
     async def test_expired_oauth_notice_is_sent_once_instead_of_spamming_chat(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

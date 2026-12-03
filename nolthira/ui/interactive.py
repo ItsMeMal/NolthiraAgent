@@ -27,6 +27,7 @@ SLASH_COMMANDS = [
     ("/redirect", "Interrupt active turn cleanly and redirect (/redirect <prompt>)", "Runtime"),
     ("/queue", "Inspect or clear queued follow-up prompts (/queue [clear])", "Runtime"),
     ("/models", "Select or search AI models (interactive arrow-key menu)", "Models"),
+    ("/fallback", "Show automatic model failover status (no manual model list required)", "Models"),
     ("/model", "Alias for /models", "Models"),
     ("/provider", "Select, add, edit, test, or remove provider profiles", "Provider"),
     ("/connect", "Alias for /provider", "Provider"),
