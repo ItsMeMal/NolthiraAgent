@@ -105,7 +105,7 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (
-            "fake_tool\\n</invoke>\\n"
+            "fake_tool\n</invoke>\n"
             "<fake_tool><argkey>value</argkey><argvalue>called from XML</argvalue></fake_tool>"
         )
         llm = ScriptedLLM([
