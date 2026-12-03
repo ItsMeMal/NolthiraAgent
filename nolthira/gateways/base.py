@@ -251,7 +251,7 @@ class BaseGateway(ABC):
                 return "🛑 Interrupted! Stopped the current AI task."
             return "ℹ️ No active AI task is running right now."
 
-        if cmd in ("/start", "/help"):
+        if cmd in ("/start", "/help", "/commands", "/command", "/?"):
             return (
                 f"⚡ *Nolthira Agent* · `{self.platform_name.capitalize()}` Gateway\n\n"
                 f"Model: `{self.llm.model}`\n"
@@ -286,7 +286,7 @@ class BaseGateway(ABC):
             new_sid = self.reset_session(msg.chat_id)
             return f"✨ Fresh session started: `{new_sid}`"
 
-        if cmd == "/status":
+        if cmd in ("/status", "/info"):
             skills_count = len(self.skill_manager.load_all_skills())
             tools_count = len(self.registry.get_all())
             return (
@@ -299,7 +299,7 @@ class BaseGateway(ABC):
                 f"• Running Since: `{self.started_at or 'unknown'}`"
             )
 
-        if cmd == "/mode":
+        if cmd in ("/mode", "/modes"):
             from ..core.modes import AGENT_MODES, MODE_ORDER, get_mode
             parts = text.split(maxsplit=1)
             if len(parts) >= 2:
@@ -366,7 +366,7 @@ class BaseGateway(ABC):
                 f"The active provider's model-catalog discovery is not configured."
             )
 
-        if cmd == "/memory":
+        if cmd in ("/memory", "/mem"):
             parts = text.split(maxsplit=1)
             limit = 10
             try:
@@ -388,7 +388,7 @@ class BaseGateway(ABC):
             except Exception as e:
                 return f"❌ Memory error: {e}"
 
-        if cmd == "/skills":
+        if cmd in ("/skills", "/skill"):
             try:
                 skills = self.skill_manager.load_all_skills()
                 if not skills:
@@ -402,7 +402,7 @@ class BaseGateway(ABC):
             except Exception as e:
                 return f"❌ Skills error: {e}"
 
-        if cmd == "/tools":
+        if cmd in ("/tools", "/tool"):
             try:
                 tools = self.registry.get_all()
                 if not tools:
@@ -416,7 +416,7 @@ class BaseGateway(ABC):
             except Exception as e:
                 return f"❌ Tools error: {e}"
 
-        if cmd == "/config":
+        if cmd in ("/config", "/env", "/settings"):
             try:
                 session_id = self.get_session_id(msg.chat_id)
                 tools_count = len(self.registry.get_all())
