@@ -93,6 +93,7 @@ fi
 SHARED_HOME_ARG=""
 SHARED_GROUP="nolthira"
 SHARED_USERS=()
+SHARED_ACCOUNTS=()
 MERGE_FROM=()
 SHARED_INSTALL=0
 while [[ $# -gt 0 ]]; do
@@ -164,11 +165,17 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
         SHARED_USERS+=("$SUDO_USER")
     fi
 
+    declare -A account_seen=()
+    for account in "$(id -un)" "${SHARED_USERS[@]}"; do
+        [[ -n "$account" && -z "${account_seen[$account]:-}" ]] || continue
+        account_seen["$account"]=1
+        SHARED_ACCOUNTS+=("$account")
+    done
+
     # A shared home cannot live inside, or above, any selected user's own
     # ~/.nolthira path. Exact matches are valid canonical homes.
     shared_home_real="$(readlink -m "$SHARED_HOME_ARG")"
-    preflight_accounts=("$(id -un)" "${SHARED_USERS[@]}")
-    for account in "${preflight_accounts[@]}"; do
+    for account in "${SHARED_ACCOUNTS[@]}"; do
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
         user_home_real="$(readlink -m "$account_home/.nolthira")"
@@ -412,7 +419,28 @@ else
 fi
 printf "${GREEN}  [OK] Dependencies installed successfully.\n${NC}"
 
-# 6a. Optionally import other user homes without deleting or overwriting source data.
+# 6a. Automatically include existing homes of the invoking and selected accounts.
+if [[ "$SHARED_INSTALL" -eq 1 ]]; then
+    shared_home_real="$(readlink -f "$NOLTHIRA_HOME")"
+    for account in "${SHARED_ACCOUNTS[@]}"; do
+        account_home="$(getent passwd "$account" | cut -d: -f6)"
+        [[ -n "$account_home" ]] || continue
+        source_home="$account_home/.nolthira"
+        [[ -d "$source_home" ]] || continue
+        source_real="$(readlink -f "$source_home")"
+        [[ "$source_real" == "$shared_home_real" ]] && continue
+        already_listed=0
+        for existing_source in "${MERGE_FROM[@]}"; do
+            if [[ "$(readlink -f "$existing_source")" == "$source_real" ]]; then
+                already_listed=1
+                break
+            fi
+        done
+        [[ "$already_listed" -eq 1 ]] || MERGE_FROM+=("$source_home")
+    done
+fi
+
+# 6b. Import any additional homes without deleting or overwriting source data.
 if [[ "$SHARED_INSTALL" -eq 1 && ${#MERGE_FROM[@]} -gt 0 ]]; then
     for source_home in "${MERGE_FROM[@]}"; do
         [[ -d "$source_home" ]] || { echo "Merge source does not exist: $source_home" >&2; exit 1; }
@@ -505,7 +533,7 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
     find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
 
-    launcher_accounts=("$(id -un)" "${SHARED_USERS[@]}")
+    launcher_accounts=("${SHARED_ACCOUNTS[@]}")
     declare -A linked_accounts=()
     for account in "${launcher_accounts[@]}"; do
         [[ -n "$account" && -z "${linked_accounts[$account]:-}" ]] || continue
