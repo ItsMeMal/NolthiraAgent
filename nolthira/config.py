@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .storage import apply_shared_umask, set_directory_permissions
+
 # Keep third-party async/runtime warnings quiet in normal CLI usage.
 warnings.filterwarnings("ignore", category=ResourceWarning)
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -14,8 +16,15 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 CODEBASE_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_DIR = Path.cwd()
 
-NOLTHIRA_HOME = Path.home() / ".nolthira"
+SHARED_HOME_ENV = os.getenv("NOLTHIRA_SHARED_HOME", "").strip()
+NOLTHIRA_HOME_ENV = os.getenv("NOLTHIRA_HOME", "").strip()
+NOLTHIRA_HOME = (
+    Path(SHARED_HOME_ENV or NOLTHIRA_HOME_ENV).expanduser()
+    if (SHARED_HOME_ENV or NOLTHIRA_HOME_ENV)
+    else Path.home() / ".nolthira"
+).resolve()
 LEGACY_HOME = Path.home() / ".nexus"
+apply_shared_umask()
 _PROTECTED_MERGE_DIRS = {"engine", "venv", ".git"}
 
 
@@ -74,8 +83,12 @@ def migrate_legacy_home(legacy_home: Path, nolthira_home: Path) -> bool:
 
 
 try:
-    migrate_legacy_home(LEGACY_HOME, NOLTHIRA_HOME)
+    # In shared mode, per-user legacy homes are not implicitly merged. Use
+    # the installer's explicit --merge-from option to import them safely.
+    if not SHARED_HOME_ENV:
+        migrate_legacy_home(LEGACY_HOME, NOLTHIRA_HOME)
     NOLTHIRA_HOME.mkdir(parents=True, exist_ok=True)
+    set_directory_permissions(NOLTHIRA_HOME)
     if LEGACY_HOME.exists():
         warnings.warn(
             f"Some legacy files remain in {LEGACY_HOME}: conflicting files or "
