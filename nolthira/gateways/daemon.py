@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 from ..config import config
+from ..storage import set_directory_permissions, set_file_permissions
 
 GATEWAY_PLATFORMS = ("telegram", "discord", "whatsapp", "slack", "email")
 
