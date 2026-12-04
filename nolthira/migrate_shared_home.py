@@ -141,9 +141,9 @@ def merge_mcp_config(source: Path, target_home: Path) -> dict[str, int]:
     temp_path = Path(temp_name)
     try:
         set_file_permissions(temp_path)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(existing, handle, indent=2, ensure_ascii=False)
-            handle.write("\\n")
+            handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, destination)
