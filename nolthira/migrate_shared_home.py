@@ -81,7 +81,13 @@ def _merge_providers(source: Path, destination: Path) -> dict[str, int]:
     if not active or active not in providers:
         incoming_active = incoming.get("active_provider_id")
         existing["active_provider_id"] = incoming_active if incoming_active in providers else None
-    existing["version"] = max(int(existing.get("version") or 1), int(incoming.get("version") or 1))
+    def store_version(value: dict[str, Any]) -> int:
+        try:
+            return max(1, int(value.get("version") or 1))
+        except (TypeError, ValueError):
+            return 1
+
+    existing["version"] = max(store_version(existing), store_version(incoming))
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp = destination.with_name(destination.name + ".merge-tmp")
@@ -95,6 +101,8 @@ def merge_home(source: Path, target: Path) -> dict[str, Any]:
     target = target.expanduser().resolve()
     if source == target:
         raise ValueError("Source and shared home resolve to the same directory.")
+    if source in target.parents or target in source.parents:
+        raise ValueError("Source and shared home must be separate, non-nested directories.")
     if not source.is_dir():
         raise NotADirectoryError(f"Source Nolthira home does not exist: {source}")
 
