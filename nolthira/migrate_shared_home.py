@@ -18,7 +18,7 @@ from .memory.sqlite_memory import SQLiteMemory
 from .storage import set_directory_permissions, set_file_permissions
 
 
-_SKIP_DIRS = {"engine", "venv", "bin", ".git", "__pycache__"}
+_SKIP_DIRS = {"engine", "venv", "bin", ".git", "__pycache__", "gateway"}
 _DB_NAMES = {"nolthira_memory.db", "nexus_memory.db"}
 
 
