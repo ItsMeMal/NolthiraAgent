@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config import NOLTHIRA_HOME
+from ..storage import set_directory_permissions, set_file_permissions
 
 DEFAULT_PROVIDER_STORE_PATH = NOLTHIRA_HOME / "providers.json"
 
@@ -86,7 +87,7 @@ class ProviderConfigStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             try:
-                os.chmod(self.path.parent, 0o700)
+                set_directory_permissions(self.path.parent)
             except OSError:
                 pass
         fd, temp_name = tempfile.mkstemp(
@@ -95,7 +96,7 @@ class ProviderConfigStore:
         temp_path = Path(temp_name)
         try:
             if os.name != "nt":
-                os.chmod(temp_path, 0o600)
+                set_file_permissions(temp_path)
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 json.dump(value, handle, indent=2, ensure_ascii=False)
                 handle.write("\n")
@@ -103,7 +104,7 @@ class ProviderConfigStore:
                 os.fsync(handle.fileno())
             os.replace(temp_path, self.path)
             if os.name != "nt":
-                os.chmod(self.path, 0o600)
+                set_file_permissions(self.path)
         except Exception:
             try:
                 temp_path.unlink(missing_ok=True)
