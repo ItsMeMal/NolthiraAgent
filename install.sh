@@ -175,7 +175,8 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
             echo "Shared user does not exist: $account" >&2
             exit 1
         fi
-        if [[ "$account" != "root" ]]; then
+        account_uid="$(id -u "$account")"
+        if [[ "$account_uid" -ne 0 ]]; then
             usermod -aG "$SHARED_GROUP" "$account"
         fi
     done
@@ -481,14 +482,14 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
     find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
 
-    launcher_accounts=("root" "${SHARED_USERS[@]}")
+    launcher_accounts=("$(id -un)" "${SHARED_USERS[@]}")
     declare -A linked_accounts=()
     for account in "${launcher_accounts[@]}"; do
         [[ -n "$account" && -z "${linked_accounts[$account]:-}" ]] || continue
         linked_accounts["$account"]=1
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
-        if [[ "$account" == "root" ]]; then
+        if [[ "$(id -u "$account")" -eq 0 ]]; then
             git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
                 git config --global --add safe.directory "$ENGINE_DIR" || true
         else
