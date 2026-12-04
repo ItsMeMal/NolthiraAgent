@@ -429,10 +429,10 @@ if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_MODE=1
     umask 0007
     git_config_index="\${GIT_CONFIG_COUNT:-0}"
-    if [[ "$git_config_index" =~ ^[0-9]+$ ]]; then
+    if [[ "\$git_config_index" =~ ^[0-9]+$ ]]; then
         export "GIT_CONFIG_KEY_\${git_config_index}=safe.directory"
-        export "GIT_CONFIG_VALUE_${git_config_index}=${ENGINE_DIR}"
-        export GIT_CONFIG_COUNT="$((git_config_index + 1))"
+        export "GIT_CONFIG_VALUE_\${git_config_index}=${ENGINE_DIR}"
+        export GIT_CONFIG_COUNT="\$((git_config_index + 1))"
     fi
 fi
 exec "${RUN_PYTHON}" -m nolthira.cli "\$@"
