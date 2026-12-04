@@ -261,7 +261,7 @@ class Config:
             if (WORKSPACE_DIR / ".skills").exists()
             else (
                 NOLTHIRA_HOME / "skills"
-                if (NOLTHIRA_HOME / "skills").exists()
+                if SHARED_HOME_ENV or (NOLTHIRA_HOME / "skills").exists()
                 else (
                     Path.home() / ".agents" / "skills"
                     if (Path.home() / ".agents" / "skills").exists()
