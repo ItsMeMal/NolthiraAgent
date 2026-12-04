@@ -131,6 +131,15 @@ HELP
     esac
 done
 
+if [[ ${#MERGE_FROM[@]} -gt 0 || ${#SHARED_USERS[@]} -gt 0 ]] && [[ -z "$SHARED_HOME_ARG" ]]; then
+    echo "--merge-from and --shared-users require --shared-home." >&2
+    exit 2
+fi
+if [[ -n "$SHARED_HOME_ARG" && ! "$SHARED_GROUP" =~ ^[a-z_][a-z0-9_-]*\\$?$ ]]; then
+    echo "Invalid shared group name: $SHARED_GROUP" >&2
+    exit 2
+fi
+
 if [[ -n "$SHARED_HOME_ARG" ]]; then
     if [[ "$PLATFORM" != "Linux" || "$IS_TERMUX" -eq 1 ]]; then
         echo "Shared installation is currently supported on standard Linux hosts only." >&2
@@ -415,6 +424,12 @@ if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
     export NOLTHIRA_SHARED_MODE=1
     umask 0007
+    git_config_index="${GIT_CONFIG_COUNT:-0}"
+    if [[ "$git_config_index" =~ ^[0-9]+$ ]]; then
+        export "GIT_CONFIG_KEY_${git_config_index}=safe.directory"
+        export "GIT_CONFIG_VALUE_${git_config_index}=${ENGINE_DIR}"
+        export GIT_CONFIG_COUNT="$((git_config_index + 1))"
+    fi
 fi
 exec "${RUN_PYTHON}" -m nolthira.cli "\$@"
 EOF
