@@ -112,8 +112,11 @@ except OSError as exc:
     warnings.warn(f"Could not fully migrate the legacy Nolthira home directory: {exc}", UserWarning)
 
 
-# Prefer workspace .env, then global Nolthira .env, then engine fallback.
-if (WORKSPACE_DIR / ".env").is_file():
+# Shared mode uses one global dotenv for every working directory.
+# Normal mode keeps the existing workspace-first precedence.
+if SHARED_HOME_ENV and (NOLTHIRA_HOME / ".env").is_file():
+    ENV_PATH = NOLTHIRA_HOME / ".env"
+elif (WORKSPACE_DIR / ".env").is_file():
     ENV_PATH = WORKSPACE_DIR / ".env"
 elif (NOLTHIRA_HOME / ".env").is_file():
     ENV_PATH = NOLTHIRA_HOME / ".env"
@@ -245,27 +248,35 @@ class Config:
     ENV_PATH: Path = ENV_PATH
 
     SOUL_PATH: Path = (
-        WORKSPACE_DIR / "SOUL.md"
-        if (WORKSPACE_DIR / "SOUL.md").exists()
+        NOLTHIRA_HOME / "SOUL.md"
+        if SHARED_HOME_ENV and (NOLTHIRA_HOME / "SOUL.md").exists()
         else (
-            NOLTHIRA_HOME / "SOUL.md"
-            if (NOLTHIRA_HOME / "SOUL.md").exists()
-            else CODEBASE_DIR / "SOUL.md"
+            WORKSPACE_DIR / "SOUL.md"
+            if (WORKSPACE_DIR / "SOUL.md").exists()
+            else (
+                NOLTHIRA_HOME / "SOUL.md"
+                if (NOLTHIRA_HOME / "SOUL.md").exists()
+                else CODEBASE_DIR / "SOUL.md"
+            )
         )
     )
     SKILLS_DIR: Path = (
         Path(os.getenv("NOLTHIRA_SKILLS_DIR"))
         if os.getenv("NOLTHIRA_SKILLS_DIR")
         else (
-            WORKSPACE_DIR / ".skills"
-            if (WORKSPACE_DIR / ".skills").exists()
+            NOLTHIRA_HOME / "skills"
+            if SHARED_HOME_ENV
             else (
-                NOLTHIRA_HOME / "skills"
-                if SHARED_HOME_ENV or (NOLTHIRA_HOME / "skills").exists()
+                WORKSPACE_DIR / ".skills"
+                if (WORKSPACE_DIR / ".skills").exists()
                 else (
-                    Path.home() / ".agents" / "skills"
-                    if (Path.home() / ".agents" / "skills").exists()
-                    else CODEBASE_DIR / ".skills"
+                    NOLTHIRA_HOME / "skills"
+                    if (NOLTHIRA_HOME / "skills").exists()
+                    else (
+                        Path.home() / ".agents" / "skills"
+                        if (Path.home() / ".agents" / "skills").exists()
+                        else CODEBASE_DIR / ".skills"
+                    )
                 )
             )
         )
