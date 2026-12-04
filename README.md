@@ -99,7 +99,7 @@ curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install
   --merge-from /root/.nolthira
 ```
 
-Replace the example account names and source paths with the accounts that should share the installation. The installer creates the shared group, adds the selected non-root accounts, and routes their CLI launchers to the same shared engine and data directory. Users must start a new login session after group membership changes.
+Replace the example account names and source paths with the accounts that should share the installation. Exit running Nolthira CLIs and stop background gateway workers before migrating. The installer creates the shared group, adds the selected non-root accounts, and routes their CLI launchers to the same shared engine and data directory. User homes remain untouched; ephemeral gateway PID state is deliberately not imported. Start a new login session after group membership changes, then start any needed gateways from the shared installation.
 
 Migration is non-destructive: source homes are retained; existing destination `.env` values, provider profiles, and files win conflicts; missing provider profiles and environment keys are imported; SQLite sessions/messages/memories are merged; and missing OAuth/skills/state files are copied. The default per-user installation behavior is unchanged, and no account name or machine-specific path is built into Nolthira.
 
