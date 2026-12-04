@@ -106,7 +106,7 @@ while [[ $# -gt 0 ]]; do
         --shared-users)
             [[ $# -ge 2 && -n "$2" ]] || { echo "Missing user list for --shared-users" >&2; exit 2; }
             IFS=',' read -r -a parsed_users <<< "$2"
-            for account in "\${parsed_users[@]}"; do
+            for account in "${parsed_users[@]}"; do
                 [[ -n "$account" ]] && SHARED_USERS+=("$account")
             done
             shift 2 ;;
@@ -151,12 +151,12 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     if ! getent group "$SHARED_GROUP" >/dev/null 2>&1; then
         groupadd --system "$SHARED_GROUP"
     fi
-    if [[ -n "\${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         SHARED_USERS+=("$SUDO_USER")
     fi
     declare -A seen_users=()
-    for account in "\${SHARED_USERS[@]}"; do
-        [[ -n "$account" && -z "\${seen_users[$account]:-}" ]] || continue
+    for account in "${SHARED_USERS[@]}"; do
+        [[ -n "$account" && -z "${seen_users[$account]:-}" ]] || continue
         seen_users["$account"]=1
         if ! id "$account" >/dev/null 2>&1; then
             echo "Shared user does not exist: $account" >&2
@@ -170,7 +170,7 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     SHARED_INSTALL=1
     umask 0007
 else
-    NOLTHIRA_HOME="\${HOME}/.nolthira"
+    NOLTHIRA_HOME="${HOME}/.nolthira"
 fi
 
 printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${NOLTHIRA_HOME}\n"
@@ -376,16 +376,16 @@ fi
 printf "${GREEN}  [OK] Dependencies installed successfully.\n${NC}"
 
 # 6a. Optionally import other user homes without deleting or overwriting source data.
-if [[ "$SHARED_INSTALL" -eq 1 && \${#MERGE_FROM[@]} -gt 0 ]]; then
-    for source_home in "\${MERGE_FROM[@]}"; do
+if [[ "$SHARED_INSTALL" -eq 1 && ${#MERGE_FROM[@]} -gt 0 ]]; then
+    for source_home in "${MERGE_FROM[@]}"; do
         [[ -d "$source_home" ]] || { echo "Merge source does not exist: $source_home" >&2; exit 1; }
         if [[ "$(readlink -f "$source_home")" == "$(readlink -f "$NOLTHIRA_HOME")" ]]; then
             echo "Skipping merge source identical to shared home: $source_home"
             continue
         fi
-        printf "\${CYAN}  [..] Merging missing data from \${source_home}...\\n\${NC}"
-        NOLTHIRA_SHARED_HOME="$NOLTHIRA_HOME" NOLTHIRA_SHARED_MODE=1 PYTHONPATH="\${ENGINE_DIR}:\${PYTHONPATH}" \
-            "\${RUN_PYTHON}" -m nolthira.migrate_shared_home --source "$source_home" --target "$NOLTHIRA_HOME"
+        printf "${CYAN}  [..] Merging missing data from ${source_home}...\\n${NC}"
+        NOLTHIRA_SHARED_HOME="$NOLTHIRA_HOME" NOLTHIRA_SHARED_MODE=1 PYTHONPATH="${ENGINE_DIR}:${PYTHONPATH}" \
+            "${RUN_PYTHON}" -m nolthira.migrate_shared_home --source "$source_home" --target "$NOLTHIRA_HOME"
     done
 fi
 
@@ -410,7 +410,7 @@ fi
 LAUNCHER="${BIN_DIR}/nolthira"
 cat <<EOF > "${LAUNCHER}"
 #!/usr/bin/env bash
-export PYTHONPATH="${ENGINE_DIR}:\${PYTHONPATH}"
+export PYTHONPATH="${ENGINE_DIR}:${PYTHONPATH}"
 if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
     export NOLTHIRA_SHARED_MODE=1
@@ -468,23 +468,23 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
     find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
 
-    launcher_accounts=("root" "\${SHARED_USERS[@]}")
+    launcher_accounts=("root" "${SHARED_USERS[@]}")
     declare -A linked_accounts=()
-    for account in "\${launcher_accounts[@]}"; do
-        [[ -n "$account" && -z "\${linked_accounts[$account]:-}" ]] || continue
+    for account in "${launcher_accounts[@]}"; do
+        [[ -n "$account" && -z "${linked_accounts[$account]:-}" ]] || continue
         linked_accounts["$account"]=1
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
-        account_bin="\${account_home}/.nolthira/bin"
-        account_launcher="\${account_bin}/nolthira"
+        account_bin="${account_home}/.nolthira/bin"
+        account_launcher="${account_bin}/nolthira"
         mkdir -p "$account_bin"
         if [[ "$(readlink -m "$account_launcher")" != "$(readlink -m "$LAUNCHER")" ]]; then
             ln -sfn "$LAUNCHER" "$account_launcher"
         fi
     done
     chmod 2770 "$NOLTHIRA_HOME"
-    printf "\${GREEN}  [OK] Shared home enabled at \${NOLTHIRA_HOME} (group: \${SHARED_GROUP})\\n\${NC}"
-    printf "\${YELLOW}  [!] Selected users must start a new login session to receive the shared group.\\n\${NC}"
+    printf "${GREEN}  [OK] Shared home enabled at ${NOLTHIRA_HOME} (group: ${SHARED_GROUP})\\n${NC}"
+    printf "${YELLOW}  [!] Selected users must start a new login session to receive the shared group.\\n${NC}"
 fi
 
 # 10. Configure shell profile for permanent PATH fallback
