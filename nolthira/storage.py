@@ -28,10 +28,14 @@ def set_directory_permissions(path: Path, private_mode: int = 0o700) -> None:
         pass
 
 
-def set_file_permissions(path: Path, private_mode: int = 0o600) -> None:
+def set_file_permissions(
+    path: Path,
+    private_mode: int = 0o600,
+    shared_mode: int = 0o660,
+) -> None:
     if os.name == "nt":
         return
     try:
-        Path(path).chmod(0o660 if shared_home_enabled() else private_mode)
+        Path(path).chmod(shared_mode if shared_home_enabled() else private_mode)
     except OSError:
         pass
