@@ -142,7 +142,7 @@ class ToolsetManagerTests(unittest.TestCase):
         )
         self.assertIn("record_learning", migrated.resolve_profile("researcher")["disabled_tools"])
         self.assertIn("dismiss_learning_observation", migrated.resolve_profile("researcher")["disabled_tools"])
-        self.assertNotIn("memory", migrated.resolve_profile("gateway")["enabled_toolsets"])
+        self.assertIn("memory", migrated.resolve_profile("gateway")["enabled_toolsets"])
 
 
     def test_existing_v2_stock_gateway_profile_is_migrated_to_cli_parity(self):
