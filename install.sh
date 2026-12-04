@@ -271,6 +271,13 @@ ENGINE_DIR="${NOLTHIRA_HOME}/engine"
 BIN_DIR="${NOLTHIRA_HOME}/bin"
 VENV_DIR="${NOLTHIRA_HOME}/venv"
 printf "${CYAN}  [..] Initializing Nolthira Home at ${NOLTHIRA_HOME}...\n${NC}"
+
+# Root may be updating an engine originally installed by an ordinary user.
+# Trust only this exact selected engine directory before Git inspects it.
+if [[ "$SHARED_INSTALL" -eq 1 ]]; then
+    git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
+        git config --global --add safe.directory "$ENGINE_DIR"
+fi
 mkdir -p "${NOLTHIRA_HOME}"
 mkdir -p "${BIN_DIR}"
 
