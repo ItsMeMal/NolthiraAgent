@@ -135,7 +135,7 @@ if [[ ${#MERGE_FROM[@]} -gt 0 || ${#SHARED_USERS[@]} -gt 0 ]] && [[ -z "$SHARED_
     echo "--merge-from and --shared-users require --shared-home." >&2
     exit 2
 fi
-if [[ -n "$SHARED_HOME_ARG" && ! "$SHARED_GROUP" =~ ^[a-z_][a-z0-9_-]*\\$?$ ]]; then
+if [[ -n "$SHARED_HOME_ARG" && ! "$SHARED_GROUP" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
     echo "Invalid shared group name: $SHARED_GROUP" >&2
     exit 2
 fi
@@ -167,6 +167,10 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     for account in "${SHARED_USERS[@]}"; do
         [[ -n "$account" && -z "${seen_users[$account]:-}" ]] || continue
         seen_users["$account"]=1
+        if [[ ! "$account" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "Invalid shared account name: $account" >&2
+            exit 1
+        fi
         if ! id "$account" >/dev/null 2>&1; then
             echo "Shared user does not exist: $account" >&2
             exit 1
@@ -424,9 +428,9 @@ if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
     export NOLTHIRA_SHARED_MODE=1
     umask 0007
-    git_config_index="${GIT_CONFIG_COUNT:-0}"
+    git_config_index="\${GIT_CONFIG_COUNT:-0}"
     if [[ "$git_config_index" =~ ^[0-9]+$ ]]; then
-        export "GIT_CONFIG_KEY_${git_config_index}=safe.directory"
+        export "GIT_CONFIG_KEY_\${git_config_index}=safe.directory"
         export "GIT_CONFIG_VALUE_${git_config_index}=${ENGINE_DIR}"
         export GIT_CONFIG_COUNT="$((git_config_index + 1))"
     fi
