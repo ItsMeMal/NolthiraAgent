@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+from ..storage import set_directory_permissions
 from typing import Any, Dict, List, Optional
 
 
@@ -31,7 +33,7 @@ class ProcessManager:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         try:
             if os.name != "nt":
-                os.chmod(self.logs_dir, 0o700)
+                set_directory_permissions(self.logs_dir)
         except OSError:
             pass
         self.max_sessions = max(1, min(int(max_sessions), 64))

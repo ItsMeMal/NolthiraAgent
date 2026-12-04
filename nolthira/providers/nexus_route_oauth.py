@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 
 from ..config import NOLTHIRA_HOME
+from ..storage import set_directory_permissions, set_file_permissions
 
 DEFAULT_BASE_URL = "https://ai-router.mallss-nexus.sbs"
 CLIENT_ID = "nexusagent"
@@ -185,14 +186,14 @@ class NexusRouteOAuth:
         temp_path = Path(temp_name)
         try:
             if os.name != "nt":
-                os.chmod(temp_path, 0o600)
+                set_file_permissions(temp_path)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(value, handle)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_path, self.store_path)
             if os.name != "nt":
-                os.chmod(self.store_path, 0o600)
+                set_file_permissions(self.store_path)
         except Exception:
             try:
                 temp_path.unlink(missing_ok=True)

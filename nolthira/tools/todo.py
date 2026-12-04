@@ -10,6 +10,8 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+from ..storage import set_directory_permissions, set_file_permissions
 from typing import Any, Callable, Dict, List, Optional
 
 
@@ -30,7 +32,7 @@ class TodoStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         try:
             if os.name != "nt":
-                os.chmod(self.directory, 0o700)
+                set_directory_permissions(self.directory)
         except OSError:
             pass
         self._lock = threading.RLock()
@@ -76,7 +78,7 @@ class TodoStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             try:
-                os.chmod(temp_path, 0o600)
+                set_file_permissions(temp_path)
             except OSError:
                 pass
             os.replace(temp_path, path)

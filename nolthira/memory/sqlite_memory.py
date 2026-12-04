@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+import os
+
+from ..storage import set_directory_permissions, set_file_permissions, shared_home_enabled
 
 
 def _derive_session_title(text: Optional[str], max_len: int = 56) -> str:
@@ -30,7 +33,11 @@ class SQLiteMemory:
         self.db_path = Path(db_path) if str(db_path) != ":memory:" else db_path
         if str(self.db_path) != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+            if shared_home_enabled():
+                set_directory_permissions(Path(self.db_path).parent)
         self._init_db()
+        if str(self.db_path) != ":memory:" and shared_home_enabled() and Path(self.db_path).exists():
+            set_file_permissions(Path(self.db_path))
 
     @contextmanager
     def _get_connection(self):

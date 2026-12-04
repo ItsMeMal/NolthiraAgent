@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 from ..config import config
+from ..storage import set_directory_permissions, set_file_permissions
 
 GATEWAY_PLATFORMS = ("telegram", "discord", "whatsapp", "slack", "email")
 
@@ -79,7 +80,7 @@ class GatewayDaemonManager:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             try:
-                os.chmod(self.state_dir, 0o700)
+                set_directory_permissions(self.state_dir)
             except OSError:
                 pass
         path = self._state_path(target)
@@ -87,10 +88,10 @@ class GatewayDaemonManager:
         try:
             temp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
             if os.name != "nt":
-                os.chmod(temp, 0o600)
+                set_file_permissions(temp)
             os.replace(temp, path)
             if os.name != "nt":
-                os.chmod(path, 0o600)
+                set_file_permissions(path)
         finally:
             try:
                 temp.unlink(missing_ok=True)
@@ -213,6 +214,8 @@ class GatewayDaemonManager:
 
             self.log_dir.mkdir(parents=True, exist_ok=True)
             self.state_dir.mkdir(parents=True, exist_ok=True)
+            set_directory_permissions(self.log_dir)
+            set_directory_permissions(self.state_dir)
             log_path = self.log_dir / f"gateway-{key}.log"
             instance_id = uuid.uuid4().hex
             env = os.environ.copy()

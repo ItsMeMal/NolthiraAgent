@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .storage import apply_shared_umask, set_directory_permissions
+
 # Keep third-party async/runtime warnings quiet in normal CLI usage.
 warnings.filterwarnings("ignore", category=ResourceWarning)
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -14,8 +16,27 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 CODEBASE_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_DIR = Path.cwd()
 
-NOLTHIRA_HOME = Path.home() / ".nolthira"
+SHARED_HOME_ENV = os.getenv("NOLTHIRA_SHARED_HOME", "").strip()
+NOLTHIRA_HOME_ENV = os.getenv("NOLTHIRA_HOME", "").strip()
+
+
+def resolve_nolthira_home(
+    shared_home: str | None = None,
+    home_override: str | None = None,
+    user_home: Path | None = None,
+) -> Path:
+    """Resolve an explicitly selected shared/custom home or the normal per-user default."""
+    selected = (shared_home or home_override or "").strip()
+    if selected:
+        return Path(selected).expanduser().resolve()
+    return (Path(user_home).expanduser() if user_home else Path.home()) / ".nolthira"
+
+
+NOLTHIRA_HOME = resolve_nolthira_home(SHARED_HOME_ENV, NOLTHIRA_HOME_ENV)
 LEGACY_HOME = Path.home() / ".nexus"
+if SHARED_HOME_ENV:
+    os.environ["NOLTHIRA_SHARED_MODE"] = "1"
+apply_shared_umask()
 _PROTECTED_MERGE_DIRS = {"engine", "venv", ".git"}
 
 
@@ -74,8 +95,12 @@ def migrate_legacy_home(legacy_home: Path, nolthira_home: Path) -> bool:
 
 
 try:
-    migrate_legacy_home(LEGACY_HOME, NOLTHIRA_HOME)
+    # In shared mode, per-user legacy homes are not implicitly merged. Use
+    # the installer's explicit --merge-from option to import them safely.
+    if not SHARED_HOME_ENV:
+        migrate_legacy_home(LEGACY_HOME, NOLTHIRA_HOME)
     NOLTHIRA_HOME.mkdir(parents=True, exist_ok=True)
+    set_directory_permissions(NOLTHIRA_HOME)
     if LEGACY_HOME.exists():
         warnings.warn(
             f"Some legacy files remain in {LEGACY_HOME}: conflicting files or "
@@ -87,8 +112,11 @@ except OSError as exc:
     warnings.warn(f"Could not fully migrate the legacy Nolthira home directory: {exc}", UserWarning)
 
 
-# Prefer workspace .env, then global Nolthira .env, then engine fallback.
-if (WORKSPACE_DIR / ".env").is_file():
+# Shared mode uses one global dotenv for every working directory.
+# Normal mode keeps the existing workspace-first precedence.
+if SHARED_HOME_ENV and (NOLTHIRA_HOME / ".env").is_file():
+    ENV_PATH = NOLTHIRA_HOME / ".env"
+elif (WORKSPACE_DIR / ".env").is_file():
     ENV_PATH = WORKSPACE_DIR / ".env"
 elif (NOLTHIRA_HOME / ".env").is_file():
     ENV_PATH = NOLTHIRA_HOME / ".env"
@@ -150,6 +178,56 @@ except OSError as exc:
 
 migrate_legacy_process_env()
 load_dotenv(ENV_PATH, override=True)
+if SHARED_HOME_ENV:
+    # Shared mode is selected by the launcher, not by a project .env override.
+    os.environ["NOLTHIRA_SHARED_HOME"] = SHARED_HOME_ENV
+    os.environ["NOLTHIRA_SHARED_MODE"] = "1"
+
+def resolve_shared_memory_db_path(
+    raw_value: str | None,
+    env_path: Path,
+    nolthira_home: Path,
+    codebase_dir: Path,
+) -> Path:
+    """Keep shared SQLite state under the shared home, not an account-local absolute path."""
+    raw = (raw_value or "").strip()
+    if raw == ":memory:":
+        warnings.warn("Ignoring in-memory SQLite override in shared mode; using persistent shared memory.", UserWarning)
+        raw = ""
+    elif raw:
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute():
+            try:
+                candidate.resolve().relative_to(nolthira_home.resolve())
+            except ValueError:
+                warnings.warn("Ignoring NOLTHIRA_MEMORY_DB outside the shared home.", UserWarning)
+                raw = ""
+
+    target = resolve_memory_db_path(raw, env_path, nolthira_home, codebase_dir)
+    try:
+        target.resolve().relative_to(nolthira_home.resolve())
+    except ValueError:
+        return nolthira_home / "nolthira_memory.db"
+    return target
+
+
+def resolve_shared_skills_dir(raw_value: str | None, nolthira_home: Path) -> Path:
+    """Resolve an optional skills override, constrained to the shared home."""
+    default = nolthira_home / "skills"
+    raw = (raw_value or "").strip()
+    if not raw:
+        return default
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = nolthira_home / candidate
+    candidate = candidate.resolve()
+    try:
+        candidate.relative_to(nolthira_home.resolve())
+    except ValueError:
+        warnings.warn("Ignoring NOLTHIRA_SKILLS_DIR outside the shared home.", UserWarning)
+        return default
+    return candidate
+
 
 def resolve_memory_db_path(
     raw_value: str | None,
@@ -216,27 +294,35 @@ class Config:
     ENV_PATH: Path = ENV_PATH
 
     SOUL_PATH: Path = (
-        WORKSPACE_DIR / "SOUL.md"
-        if (WORKSPACE_DIR / "SOUL.md").exists()
+        NOLTHIRA_HOME / "SOUL.md"
+        if SHARED_HOME_ENV and (NOLTHIRA_HOME / "SOUL.md").exists()
         else (
-            NOLTHIRA_HOME / "SOUL.md"
-            if (NOLTHIRA_HOME / "SOUL.md").exists()
-            else CODEBASE_DIR / "SOUL.md"
+            WORKSPACE_DIR / "SOUL.md"
+            if (WORKSPACE_DIR / "SOUL.md").exists()
+            else (
+                NOLTHIRA_HOME / "SOUL.md"
+                if (NOLTHIRA_HOME / "SOUL.md").exists()
+                else CODEBASE_DIR / "SOUL.md"
+            )
         )
     )
     SKILLS_DIR: Path = (
-        Path(os.getenv("NOLTHIRA_SKILLS_DIR"))
-        if os.getenv("NOLTHIRA_SKILLS_DIR")
+        resolve_shared_skills_dir(os.getenv("NOLTHIRA_SKILLS_DIR"), NOLTHIRA_HOME)
+        if SHARED_HOME_ENV
         else (
-            WORKSPACE_DIR / ".skills"
-            if (WORKSPACE_DIR / ".skills").exists()
+            Path(os.getenv("NOLTHIRA_SKILLS_DIR"))
+            if os.getenv("NOLTHIRA_SKILLS_DIR")
             else (
-                NOLTHIRA_HOME / "skills"
-                if (NOLTHIRA_HOME / "skills").exists()
+                WORKSPACE_DIR / ".skills"
+                if (WORKSPACE_DIR / ".skills").exists()
                 else (
-                    Path.home() / ".agents" / "skills"
-                    if (Path.home() / ".agents" / "skills").exists()
-                    else CODEBASE_DIR / ".skills"
+                    NOLTHIRA_HOME / "skills"
+                    if (NOLTHIRA_HOME / "skills").exists()
+                    else (
+                        Path.home() / ".agents" / "skills"
+                        if (Path.home() / ".agents" / "skills").exists()
+                        else CODEBASE_DIR / ".skills"
+                    )
                 )
             )
         )
@@ -256,11 +342,20 @@ class Config:
     TEMPERATURE: float = float(os.getenv("NOLTHIRA_TEMPERATURE", "0.7"))
     MAX_STEPS: int = int(os.getenv("NOLTHIRA_MAX_STEPS", "25"))
 
-    MEMORY_DB_PATH: Path = resolve_memory_db_path(
-        os.getenv("NOLTHIRA_MEMORY_DB"),
-        ENV_PATH,
-        NOLTHIRA_HOME,
-        CODEBASE_DIR,
+    MEMORY_DB_PATH: Path = (
+        resolve_shared_memory_db_path(
+            os.getenv("NOLTHIRA_MEMORY_DB"),
+            ENV_PATH,
+            NOLTHIRA_HOME,
+            CODEBASE_DIR,
+        )
+        if SHARED_HOME_ENV
+        else resolve_memory_db_path(
+            os.getenv("NOLTHIRA_MEMORY_DB"),
+            ENV_PATH,
+            NOLTHIRA_HOME,
+            CODEBASE_DIR,
+        )
     )
     SCREENSHOTS_DIR: Path = NOLTHIRA_HOME / "screenshots"
     AUTO_APPROVE: bool = os.getenv("NOLTHIRA_AUTO_APPROVE", "false").lower() in ("true", "1", "yes")

@@ -524,7 +524,8 @@ class MCPManager:
 
     def _migrate_legacy_global_configs(self) -> None:
         """Move legacy ~/.config/nexus MCP config into ~/.config/nolthira safely."""
-        home = Path.home()
+        shared_mode = bool(os.getenv("NOLTHIRA_SHARED_HOME"))
+        home = config.NOLTHIRA_HOME if shared_mode else Path.home()
         legacy_dir = home / ".config" / "nexus"
         current_dir = home / ".config" / "nolthira"
         for filename in ("mcp.json", "mcp_servers.json"):
@@ -554,7 +555,8 @@ class MCPManager:
                 logger.warning("Could not migrate legacy MCP config %s: %s", legacy_path, exc)
 
     def _get_config_files(self) -> List[Path]:
-        home = Path.home()
+        shared_mode = bool(os.getenv("NOLTHIRA_SHARED_HOME"))
+        home = config.NOLTHIRA_HOME if shared_mode else Path.home()
         self._migrate_legacy_global_configs()
         candidates = [
             self.workspace_dir / ".mcp.json",
@@ -562,11 +564,21 @@ class MCPManager:
             self.workspace_dir / "mcp_servers.json",
             config.NOLTHIRA_HOME / "mcp.json",
             config.NOLTHIRA_HOME / "mcp_servers.json",
-            home / ".agents" / "mcp.json",
-            home / ".config" / "nolthira" / "mcp.json",
+        ]
+        if shared_mode:
+            candidates.extend([
+                home / ".agents" / "mcp.json",
+                home / ".config" / "nolthira" / "mcp.json",
+            ])
+        else:
+            candidates.extend([
+                home / ".agents" / "mcp.json",
+                home / ".config" / "nolthira" / "mcp.json",
+            ])
+        candidates.extend([
             self.codebase_dir / ".mcp.json",
             self.codebase_dir / "mcp_servers.json",
-        ]
+        ])
         seen = set()
         result: List[Path] = []
         for p in candidates:
