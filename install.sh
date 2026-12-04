@@ -178,12 +178,14 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     for account in "${SHARED_ACCOUNTS[@]}"; do
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
-        user_home_real="$(readlink -m "$account_home/.nolthira")"
-        if [[ "$shared_home_real" != "$user_home_real" ]] && \
-           { [[ "$shared_home_real" == "$user_home_real/"* ]] || [[ "$user_home_real" == "$shared_home_real/"* ]]; }; then
-            echo "Shared home must not be nested inside or above $account's ~/.nolthira." >&2
-            exit 1
-        fi
+        for home_name in .nolthira .nexus; do
+            user_home_real="$(readlink -m "$account_home/$home_name")"
+            if [[ "$shared_home_real" != "$user_home_real" ]] && \
+               { [[ "$shared_home_real" == "$user_home_real/"* ]] || [[ "$user_home_real" == "$shared_home_real/"* ]]; }; then
+                echo "Shared home must not be nested inside or above $account's ~/$home_name." >&2
+                exit 1
+            fi
+        done
     done
 
     declare -A seen_users=()
