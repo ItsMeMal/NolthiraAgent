@@ -13,6 +13,8 @@ import re
 import tempfile
 import threading
 from pathlib import Path
+
+from .storage import set_directory_permissions, set_file_permissions
 from typing import Any, Dict, List, Optional, Set
 
 
@@ -344,15 +346,18 @@ class ToolsetManager:
 
     def _save(self) -> None:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        set_directory_permissions(self.config_path.parent)
         data = json.dumps(self._config, indent=2, ensure_ascii=False) + "\n"
         fd, name = tempfile.mkstemp(prefix=".toolsets.", suffix=".tmp", dir=str(self.config_path.parent))
         temp_path = Path(name)
         try:
+            set_file_permissions(temp_path)
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_path, self.config_path)
+            set_file_permissions(self.config_path)
         except Exception:
             try:
                 temp_path.unlink(missing_ok=True)
