@@ -496,6 +496,19 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
         linked_accounts["$account"]=1
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
+
+        # Import account-level Agent skill directories into the shared skills
+        # store without deleting source files or replacing existing shared skills.
+        for skill_source in \
+            "$account_home/.agents/skills" \
+            "$account_home/.agents/nolthira/skills" \
+            "$account_home/.agents/nexus/skills"; do
+            if [[ -d "$skill_source" ]]; then
+                mkdir -p "$NOLTHIRA_HOME/skills"
+                cp -a -n "$skill_source/." "$NOLTHIRA_HOME/skills/"
+            fi
+        done
+
         if [[ "$(id -u "$account")" -eq 0 ]]; then
             git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
                 git config --global --add safe.directory "$ENGINE_DIR" || true
