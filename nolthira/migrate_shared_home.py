@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -222,12 +223,24 @@ def merge_home(source: Path, target: Path) -> dict[str, Any]:
 
     copy_missing(source, target)
 
-    # Preserve the shared group and setgid bit after each migration.
+    # Normalize only migrated state. Never chmod the shared engine/venv,
+    # follow a symlink into another path, or strip executable bits from tools.
     for path in sorted(target.rglob("*")):
+        relative_parts = path.relative_to(target).parts
+        if path.is_symlink() or any(part in _SKIP_DIRS for part in relative_parts):
+            continue
         if path.is_dir():
             set_directory_permissions(path)
         elif path.is_file():
-            set_file_permissions(path)
+            original_mode = stat.S_IMODE(path.stat().st_mode)
+            shared_mode = (original_mode & 0o700) | 0o060
+            if original_mode & stat.S_IXUSR:
+                shared_mode |= stat.S_IXGRP
+            set_file_permissions(
+                path,
+                private_mode=original_mode,
+                shared_mode=shared_mode,
+            )
     set_directory_permissions(target)
     return stats
 
