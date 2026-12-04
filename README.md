@@ -91,9 +91,9 @@ The same POSIX installer detects Termux automatically. It installs the core agen
 The default remains an independent `~/.nolthira` per user. For a machine where multiple Unix accounts should use one Nolthira installation and the same providers, OAuth credentials, memory, skills, sessions, and runtime state, use the opt-in shared mode as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | sudo bash -s -- \\
-  --shared-home /var/lib/nolthira \\
-  --shared-group nolthira \\
+curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | sudo bash -s -- \
+  --shared-home /var/lib/nolthira \
+  --shared-group nolthira \
   --shared-users USER_ONE,USER_TWO \\
   --merge-from /home/USER_ONE/.nolthira \\
   --merge-from /root/.nolthira
