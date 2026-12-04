@@ -153,8 +153,8 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
         /*) ;;
         *) echo "--shared-home must be an absolute path." >&2; exit 2 ;;
     esac
-    if ! command -v getent >/dev/null 2>&1 || ! command -v groupadd >/dev/null 2>&1 || ! command -v usermod >/dev/null 2>&1; then
-        echo "Shared installation requires getent, groupadd, and usermod." >&2
+    if ! command -v getent >/dev/null 2>&1 || ! command -v groupadd >/dev/null 2>&1 || ! command -v usermod >/dev/null 2>&1 || ! command -v runuser >/dev/null 2>&1; then
+        echo "Shared installation requires getent, groupadd, usermod, and runuser." >&2
         exit 1
     fi
     if ! getent group "$SHARED_GROUP" >/dev/null 2>&1; then
@@ -428,12 +428,6 @@ if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
     export NOLTHIRA_SHARED_MODE=1
     umask 0007
-    git_config_index="\${GIT_CONFIG_COUNT:-0}"
-    if [[ "\$git_config_index" =~ ^[0-9]+$ ]]; then
-        export "GIT_CONFIG_KEY_\${git_config_index}=safe.directory"
-        export "GIT_CONFIG_VALUE_\${git_config_index}=${ENGINE_DIR}"
-        export GIT_CONFIG_COUNT="\$((git_config_index + 1))"
-    fi
 fi
 exec "${RUN_PYTHON}" -m nolthira.cli "\$@"
 EOF
@@ -494,6 +488,13 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
         linked_accounts["$account"]=1
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
+        if [[ "$account" == "root" ]]; then
+            git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
+                git config --global --add safe.directory "$ENGINE_DIR" || true
+        else
+            runuser -u "$account" -- env HOME="$account_home" git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
+                runuser -u "$account" -- env HOME="$account_home" git config --global --add safe.directory "$ENGINE_DIR" || true
+        fi
         account_bin="${account_home}/.nolthira/bin"
         account_launcher="${account_bin}/nolthira"
         mkdir -p "$account_bin"
