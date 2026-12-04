@@ -5,6 +5,7 @@ import os
 import tempfile
 
 from ..config import NOLTHIRA_HOME
+from ..storage import set_directory_permissions, set_file_permissions, shared_home_enabled
 
 
 class Skill:
@@ -143,6 +144,8 @@ class SkillManager:
         """
         self.skills_dir = skills_dir
         self.skills_dir.mkdir(parents=True, exist_ok=True)
+        if shared_home_enabled():
+            set_directory_permissions(self.skills_dir)
 
         if extra_dirs is not None:
             self._extra_dirs = extra_dirs
@@ -349,13 +352,19 @@ class SkillManager:
     @staticmethod
     def _atomic_write_skill(path: Path, full_text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if shared_home_enabled():
+            set_directory_permissions(path.parent)
         fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
         try:
+            if shared_home_enabled():
+                set_file_permissions(Path(temp_name))
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(full_text)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_name, path)
+            if shared_home_enabled():
+                set_file_permissions(path)
         except Exception:
             try:
                 os.unlink(temp_name)
