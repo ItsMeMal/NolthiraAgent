@@ -166,7 +166,7 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     fi
 
     declare -A account_seen=()
-    for account in "$(id -un)" "${SHARED_USERS[@]}"; do
+    for account in "${SHARED_USERS[@]}" "$(id -un)"; do
         [[ -n "$account" && -z "${account_seen[$account]:-}" ]] || continue
         account_seen["$account"]=1
         SHARED_ACCOUNTS+=("$account")
