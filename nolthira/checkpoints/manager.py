@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import NOLTHIRA_HOME
+from ..storage import set_directory_permissions, set_file_permissions
 
 
 class CheckpointError(RuntimeError):
