@@ -564,6 +564,17 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
             fi
         done
 
+        # Fold account-level MCP catalogs into one shared global config.
+        for mcp_source in \
+            "$account_home/.agents/mcp.json" \
+            "$account_home/.config/nolthira/mcp.json" \
+            "$account_home/.config/nexus/mcp.json"; do
+            if [[ -f "$mcp_source" ]]; then
+                NOLTHIRA_SHARED_HOME="$NOLTHIRA_HOME" NOLTHIRA_SHARED_MODE=1 PYTHONPATH="${ENGINE_DIR}:${PYTHONPATH}" \
+                    "${RUN_PYTHON}" -m nolthira.migrate_shared_home --target "$NOLTHIRA_HOME" --mcp-source "$mcp_source" >/dev/null
+            fi
+        done
+
         if [[ "$(id -u "$account")" -eq 0 ]]; then
             git config --global --get-all safe.directory 2>/dev/null | grep -Fxq "$ENGINE_DIR" || \
                 git config --global --add safe.directory "$ENGINE_DIR" || true
