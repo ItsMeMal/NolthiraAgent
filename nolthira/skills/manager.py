@@ -81,10 +81,13 @@ def _default_skill_search_paths() -> List[Path]:
     nolthira_home = NOLTHIRA_HOME
     codebase_root = Path(__file__).resolve().parent.parent.parent
 
-    # Migrate skills previously stored under ~/.agents/nexus/skills.
+    shared_mode = bool(os.getenv("NOLTHIRA_SHARED_HOME"))
+
+    # Migrate skills previously stored under ~/.agents/nexus/skills only in
+    # per-user mode. Shared mode must not mutate one account's private home.
     legacy_skills = agents_home / "nexus" / "skills"
     nolthira_skills = agents_home / "nolthira" / "skills"
-    if legacy_skills.is_dir():
+    if not shared_mode and legacy_skills.is_dir():
         try:
             if not nolthira_skills.exists():
                 nolthira_skills.parent.mkdir(parents=True, exist_ok=True)
@@ -107,10 +110,13 @@ def _default_skill_search_paths() -> List[Path]:
         Path.cwd() / ".skills",
         Path(os.getenv("NOLTHIRA_SKILLS_DIR", "")) if os.getenv("NOLTHIRA_SKILLS_DIR") else None,
         nolthira_home / "skills",
-        agents_home / "skills",
-        agents_home / "nolthira" / "skills",
-        codebase_root / ".skills",  # bundled core skills (incl. vercel-labs/agent-skills)
     ]
+    if not shared_mode:
+        candidates.extend([
+            agents_home / "skills",
+            agents_home / "nolthira" / "skills",
+        ])
+    candidates.append(codebase_root / ".skills")  # bundled core skills (incl. vercel-labs/agent-skills)
 
     # Auto-discover skills bundled inside plugins (e.g., plugins/superpowers/skills)
     for plugin_root in (Path.cwd() / "plugins", nolthira_home / "plugins", codebase_root / "plugins"):
