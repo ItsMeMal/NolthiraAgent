@@ -61,6 +61,8 @@ class SharedHomeMergeTests(unittest.TestCase):
             (source / "oauth" / "shared-token.json").write_text('{"token":"source-old"}', encoding="utf-8")
             (target / "oauth" / "shared-token.json").write_text('{"token":"primary"}', encoding="utf-8")
             (source / "unique-state.json").write_text('{"from":"source"}', encoding="utf-8")
+            (source / "gateway").mkdir()
+            (source / "gateway" / "telegram.pid.json").write_text('{"pid":123}', encoding="utf-8")
 
             (source / ".env").write_text(
                 "NOLTHIRA_MODEL=source-model\nSOURCE_ONLY_SETTING=keep-me\n",
@@ -105,6 +107,7 @@ class SharedHomeMergeTests(unittest.TestCase):
             self.assertTrue((target / "oauth" / "new-token.json").exists())
             self.assertTrue((target / "unique-state.json").exists())
             self.assertFalse((target / "engine").exists())
+            self.assertFalse((target / "gateway").exists())
             self.assertGreaterEqual(stats["database_messages"], 1)
             self.assertGreaterEqual(stats["database_memories"], 1)
 
