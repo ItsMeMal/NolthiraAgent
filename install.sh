@@ -567,6 +567,12 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
             ln -sfn "$LAUNCHER" "$account_launcher"
         fi
     done
+    # Account-level skills are copied with archive permissions, so normalize
+    # ownership and group-write access again after importing them.
+    chgrp -R "$SHARED_GROUP" "$NOLTHIRA_HOME"
+    find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
+    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
+
     # Make every selected account's conventional ~/.nolthira path resolve
     # to the one shared home. Preserve replaced directories as dated backups.
     shared_home_real="$(readlink -m "$NOLTHIRA_HOME")"
