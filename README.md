@@ -94,12 +94,10 @@ The default remains an independent `~/.nolthira` per user. For a machine where m
 curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | sudo bash -s -- \
   --shared-home /var/lib/nolthira \
   --shared-group nolthira \
-  --shared-users USER_ONE,USER_TWO \
-  --merge-from /home/USER_ONE/.nolthira \
-  --merge-from /root/.nolthira
+  --shared-users USER_ONE,USER_TWO
 ```
 
-Replace the example account names and source paths with the accounts that should share the installation. Exit running Nolthira CLIs and stop background gateway workers before migrating. The installer creates the shared group, adds the selected non-root accounts, and routes their CLI launchers to the same shared engine and data directory. Existing per-user directories are retained as dated `.nolthira.pre-shared-*` backups, then each selected account's `~/.nolthira` is linked to the shared home. The selected accounts' `~/.agents/skills`, `~/.agents/nolthira/skills`, and `~/.agents/nexus/skills` are imported without overwriting existing shared skills. Ephemeral gateway PID state is deliberately not imported. Start a new login session after group membership changes, then start any needed gateways from the shared installation.
+Replace the example account names with the accounts that should share the installation. The installer automatically imports existing `~/.nolthira` homes for the invoking account and selected users; use repeated `--merge-from PATH` options only for additional custom locations. Exit running Nolthira CLIs and stop background gateway workers before migrating. The installer creates the shared group, adds the selected non-root accounts, and routes their CLI launchers to the same shared engine and data directory. Existing per-user directories are retained as dated `.nolthira.pre-shared-*` backups, then each selected account's `~/.nolthira` is linked to the shared home. The selected accounts' `~/.agents/skills`, `~/.agents/nolthira/skills`, and `~/.agents/nexus/skills` are imported without overwriting existing shared skills. Ephemeral gateway PID state is deliberately not imported. Start a new login session after group membership changes, then start any needed gateways from the shared installation.
 
 Migration is non-destructive: source homes are retained; existing destination `.env` values, provider profiles, and files win conflicts; missing provider profiles and environment keys are imported; SQLite sessions/messages/memories are merged; and missing OAuth/skills/state files are copied. The default per-user installation behavior is unchanged, and no account name or machine-specific path is built into Nolthira.
 
