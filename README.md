@@ -94,8 +94,8 @@ The default remains an independent `~/.nolthira` per user. For a machine where m
 curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | sudo bash -s -- \
   --shared-home /var/lib/nolthira \
   --shared-group nolthira \
-  --shared-users USER_ONE,USER_TWO \\
-  --merge-from /home/USER_ONE/.nolthira \\
+  --shared-users USER_ONE,USER_TWO \
+  --merge-from /home/USER_ONE/.nolthira \
   --merge-from /root/.nolthira
 ```
 
