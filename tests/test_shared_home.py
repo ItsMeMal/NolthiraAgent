@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from nolthira.config import resolve_nolthira_home
+from nolthira.config import resolve_nolthira_home, resolve_shared_memory_db_path, resolve_shared_skills_dir
 from nolthira.migrate_shared_home import merge_home, merge_mcp_config
 from nolthira.memory.sqlite_memory import SQLiteMemory
 from nolthira.storage import set_directory_permissions, set_file_permissions
@@ -31,6 +31,39 @@ class SharedHomePathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.assertEqual(resolve_nolthira_home(user_home=root), root / ".nolthira")
+
+    def test_shared_memory_ignores_account_local_absolute_db_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / "shared"
+            shared.mkdir()
+            env_file = shared / ".env"
+            env_file.touch()
+            result = resolve_shared_memory_db_path(
+                str(root / "account" / "private.db"), env_file, shared, root
+            )
+            self.assertEqual(result, shared / "nolthira_memory.db")
+
+    def test_shared_memory_accepts_db_paths_inside_shared_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / "shared"
+            shared.mkdir()
+            env_file = shared / ".env"
+            env_file.touch()
+            result = resolve_shared_memory_db_path(
+                "state/custom.db", env_file, shared, root
+            )
+            self.assertEqual(result, shared / "state" / "custom.db")
+
+    def test_shared_skills_reject_account_local_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / "shared"
+            shared.mkdir()
+            result = resolve_shared_skills_dir(str(root / "account" / "skills"), shared)
+            self.assertEqual(result, shared / "skills")
+
 
 
 @unittest.skipIf(os.name == "nt", "POSIX permissions are not available on Windows")
