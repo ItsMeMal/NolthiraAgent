@@ -10,6 +10,8 @@ from nolthira.config import resolve_nolthira_home, resolve_shared_memory_db_path
 from nolthira.migrate_shared_home import merge_home, merge_mcp_config
 from nolthira.memory.sqlite_memory import SQLiteMemory
 from nolthira.storage import set_directory_permissions, set_file_permissions
+from nolthira.toolsets import ToolsetManager
+from nolthira.skills.manager import SkillManager
 
 
 class SharedHomePathTests(unittest.TestCase):
@@ -199,6 +201,24 @@ class SharedHomeMergeTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(outside_secret.stat().st_mode), 0o700)
             self.assertTrue((target / "external-link").is_symlink())
             self.assertEqual(stat.S_IMODE((target / "user-state.json").stat().st_mode), 0o660)
+
+
+    @unittest.skipIf(os.name == "nt", "POSIX shared file modes are not available on Windows")
+    def test_atomic_skill_and_toolset_writes_are_group_accessible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            with patch.dict(os.environ, {"NOLTHIRA_SHARED_HOME": str(shared)}):
+                toolset_path = shared / "toolsets.json"
+                toolsets = ToolsetManager(toolset_path)
+                toolsets._save()
+                skills_dir = shared / "skills"
+                skills = SkillManager(skills_dir, extra_dirs=[])
+                skill_path = skills_dir / "sample" / "SKILL.md"
+                skills._atomic_write_skill(skill_path, "# Sample\\n")
+            self.assertEqual(stat.S_IMODE(toolset_path.stat().st_mode), 0o660)
+            self.assertEqual(stat.S_IMODE(skill_path.stat().st_mode), 0o660)
+            self.assertEqual(stat.S_IMODE(skills_dir.stat().st_mode), 0o2770)
 
 
     def test_mcp_configs_merge_missing_servers_and_keep_primary_conflicts(self):
