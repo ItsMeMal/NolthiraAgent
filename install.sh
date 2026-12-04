@@ -425,18 +425,20 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     for account in "${SHARED_ACCOUNTS[@]}"; do
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
-        source_home="$account_home/.nolthira"
-        [[ -d "$source_home" ]] || continue
-        source_real="$(readlink -f "$source_home")"
-        [[ "$source_real" == "$shared_home_real" ]] && continue
-        already_listed=0
-        for existing_source in "${MERGE_FROM[@]}"; do
-            if [[ "$(readlink -f "$existing_source")" == "$source_real" ]]; then
-                already_listed=1
-                break
-            fi
+        for home_name in .nolthira .nexus; do
+            source_home="$account_home/$home_name"
+            [[ -d "$source_home" ]] || continue
+            source_real="$(readlink -f "$source_home")"
+            [[ "$source_real" == "$shared_home_real" ]] && continue
+            already_listed=0
+            for existing_source in "${MERGE_FROM[@]}"; do
+                if [[ "$(readlink -f "$existing_source")" == "$source_real" ]]; then
+                    already_listed=1
+                    break
+                fi
+            done
+            [[ "$already_listed" -eq 1 ]] || MERGE_FROM+=("$source_home")
         done
-        [[ "$already_listed" -eq 1 ]] || MERGE_FROM+=("$source_home")
     done
 fi
 
