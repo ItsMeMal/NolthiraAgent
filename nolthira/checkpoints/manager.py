@@ -71,7 +71,7 @@ class CheckpointManager:
             raise CheckpointError("Checkpoint storage must be outside the workspace.")
         self.storage_root.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(self.storage_root, stat.S_IRWXU)
+            set_directory_permissions(self.storage_root)
         except OSError:
             pass
         self._lock = threading.RLock()
@@ -376,7 +376,7 @@ class CheckpointManager:
                             handle.write(data)
                             handle.flush()
                             os.fsync(handle.fileno())
-                        os.chmod(temp_name, mode_bits & 0o777)
+                        set_file_permissions(Path(temp_name))
                         staged.append((target, temp_name, mode_bits))
                     except Exception:
                         try:
