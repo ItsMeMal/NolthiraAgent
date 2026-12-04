@@ -86,6 +86,23 @@ The same POSIX installer detects Termux automatically. It installs the core agen
 > - **macOS:** `/Users/<username>/.nolthira/`
 > - **Termux:** `/data/data/com.termux/files/home/.nolthira/`
 
+### Linux multi-user shared installation (optional)
+
+The default remains an independent `~/.nolthira` per user. For a machine where multiple Unix accounts should use one Nolthira installation and the same providers, OAuth credentials, memory, skills, sessions, and runtime state, use the opt-in shared mode as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ItsMeMal/NolthiraAgent/main/install.sh | sudo bash -s -- \\
+  --shared-home /var/lib/nolthira \\
+  --shared-group nolthira \\
+  --shared-users USER_ONE,USER_TWO \\
+  --merge-from /home/USER_ONE/.nolthira \\
+  --merge-from /root/.nolthira
+```
+
+Replace the example account names and source paths with the accounts that should share the installation. The installer creates the shared group, adds the selected non-root accounts, and routes their CLI launchers to the same shared engine and data directory. Users must start a new login session after group membership changes.
+
+Migration is non-destructive: source homes are retained; existing destination `.env` values, provider profiles, and files win conflicts; missing provider profiles and environment keys are imported; SQLite sessions/messages/memories are merged; and missing OAuth/skills/state files are copied. The default per-user installation behavior is unchanged, and no account name or machine-specific path is built into Nolthira.
+
 **Termux capability note:** the CLI, terminal execution, AI providers, memory, orchestration, and other headless tools are supported. Desktop mouse/keyboard automation and screenshot capture are not available in a standard Termux session. Optional local-file and URL opening is available through `termux-open` and `termux-open-url` from `termux-tools` (`pkg install termux-tools`). This does not provide desktop mouse, keyboard, or screen control.
 
 ---
