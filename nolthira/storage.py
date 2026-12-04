@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def shared_home_enabled() -> bool:
-    return bool(os.environ.get("NOLTHIRA_SHARED_HOME"))
+    return bool(os.environ.get("NOLTHIRA_SHARED_HOME")) or os.getenv("NOLTHIRA_SHARED_MODE", "").strip().lower() in {"1", "true", "yes"}
 
 
 def apply_shared_umask() -> None:
