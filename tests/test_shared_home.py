@@ -131,6 +131,43 @@ class SharedHomeMergeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 merge_home(source, target)
 
+    @unittest.skipIf(os.name == "nt", "POSIX executable and symlink modes are not available on Windows")
+    def test_migration_never_chmods_engine_venv_or_symlink_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            target = root / "shared"
+            source.mkdir()
+            target.mkdir()
+            (target / "engine" / "bin").mkdir(parents=True)
+            (target / "venv" / "bin").mkdir(parents=True)
+
+            engine_script = target / "engine" / "bin" / "tool"
+            venv_script = target / "venv" / "bin" / "activate"
+            engine_script.write_text("#!/bin/sh\\n", encoding="utf-8")
+            venv_script.write_text("#!/bin/sh\\n", encoding="utf-8")
+            engine_script.chmod(0o755)
+            venv_script.chmod(0o755)
+
+            outside_secret = root / "outside-secret"
+            outside_secret.write_text("keep permissions", encoding="utf-8")
+            outside_secret.chmod(0o700)
+            (source / "external-link").symlink_to(outside_secret)
+
+            imported_state = source / "user-state.json"
+            imported_state.write_text("{}", encoding="utf-8")
+            imported_state.chmod(0o600)
+
+            with patch.dict(os.environ, {"NOLTHIRA_SHARED_HOME": str(target)}):
+                merge_home(source, target)
+
+            self.assertEqual(stat.S_IMODE(engine_script.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(venv_script.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(outside_secret.stat().st_mode), 0o700)
+            self.assertTrue((target / "external-link").is_symlink())
+            self.assertEqual(stat.S_IMODE((target / "user-state.json").stat().st_mode), 0o660)
+
+
     def test_mcp_configs_merge_missing_servers_and_keep_primary_conflicts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
