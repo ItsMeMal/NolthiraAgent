@@ -69,9 +69,11 @@ def _default_config() -> Dict[str, Any]:
                 "extends": "researcher",
                 "enabled_toolsets": ["web", "browser", "vision"],
             },
+            # Messaging gateways run the same full agent capability profile as the
+            # interactive CLI. Platform isolation is handled by cloned registries,
+            # not by silently downgrading the agent to the researcher role.
             "gateway": {
-                "extends": "researcher",
-                "disabled_toolsets": ["memory"],
+                "extends": "default",
             },
             "coder": {
                 "extends": "default",
@@ -177,6 +179,18 @@ class ToolsetManager:
                         raise ToolsetConfigError(f"Profile '{name}' references unknown toolsets: {', '.join(unknown)}")
                 profile[field] = sorted(set(clean))
             normalized["profiles"][name] = profile
+
+        # Migrate the previous stock gateway profile (which incorrectly inherited
+        # researcher restrictions) for existing v2 installations. Preserve profiles
+        # that operators have deliberately customized.
+        gateway_profile = normalized["profiles"].get("gateway")
+        if gateway_profile == {
+            "extends": "researcher",
+            "enabled_toolsets": [],
+            "disabled_toolsets": ["memory"],
+            "disabled_tools": [],
+        }:
+            normalized["profiles"]["gateway"] = copy.deepcopy(builtins["profiles"]["gateway"])
 
         # Migrate v1 profiles once. v2 profiles retain deliberate operator customizations.
         for builtin_name, builtin_profile in builtins["profiles"].items():
