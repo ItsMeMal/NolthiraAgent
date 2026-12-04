@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nolthira.config import resolve_nolthira_home
-from nolthira.migrate_shared_home import merge_home
+from nolthira.migrate_shared_home import merge_home, merge_mcp_config
 from nolthira.memory.sqlite_memory import SQLiteMemory
 from nolthira.storage import set_directory_permissions, set_file_permissions
 
@@ -130,6 +130,33 @@ class SharedHomeMergeTests(unittest.TestCase):
             target = source / ".nolthira"
             with self.assertRaises(ValueError):
                 merge_home(source, target)
+
+    def test_mcp_configs_merge_missing_servers_and_keep_primary_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "user" / ".config" / "nexus" / "mcp.json"
+            source.parent.mkdir(parents=True)
+            source.write_text(json.dumps({
+                "mcpServers": {
+                    "shared": {"command": "primary"},
+                    "imported": {"command": "source"},
+                }
+            }), encoding="utf-8")
+            target_home = root / "shared"
+            target_mcp = target_home / ".agents" / "mcp.json"
+            target_mcp.parent.mkdir(parents=True)
+            target_mcp.write_text(json.dumps({
+                "mcpServers": {"shared": {"command": "shared-home"}}
+            }), encoding="utf-8")
+
+            stats = merge_mcp_config(source, target_home)
+
+            merged = json.loads(target_mcp.read_text(encoding="utf-8"))
+            self.assertEqual(merged["mcpServers"]["shared"]["command"], "shared-home")
+            self.assertEqual(merged["mcpServers"]["imported"]["command"], "source")
+            self.assertEqual(stats["mcp_servers_added"], 1)
+            self.assertEqual(stats["mcp_conflicts_kept"], 1)
+            self.assertTrue(source.exists())
 
 
 if __name__ == "__main__":
