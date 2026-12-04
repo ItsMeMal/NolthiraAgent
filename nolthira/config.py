@@ -18,12 +18,24 @@ WORKSPACE_DIR = Path.cwd()
 
 SHARED_HOME_ENV = os.getenv("NOLTHIRA_SHARED_HOME", "").strip()
 NOLTHIRA_HOME_ENV = os.getenv("NOLTHIRA_HOME", "").strip()
-NOLTHIRA_HOME = (
-    Path(SHARED_HOME_ENV or NOLTHIRA_HOME_ENV).expanduser()
-    if (SHARED_HOME_ENV or NOLTHIRA_HOME_ENV)
-    else Path.home() / ".nolthira"
-).resolve()
+
+
+def resolve_nolthira_home(
+    shared_home: str | None = None,
+    home_override: str | None = None,
+    user_home: Path | None = None,
+) -> Path:
+    """Resolve an explicitly selected shared/custom home or the normal per-user default."""
+    selected = (shared_home or home_override or "").strip()
+    if selected:
+        return Path(selected).expanduser().resolve()
+    return (Path(user_home).expanduser() if user_home else Path.home()) / ".nolthira"
+
+
+NOLTHIRA_HOME = resolve_nolthira_home(SHARED_HOME_ENV, NOLTHIRA_HOME_ENV)
 LEGACY_HOME = Path.home() / ".nexus"
+if SHARED_HOME_ENV:
+    os.environ["NOLTHIRA_SHARED_MODE"] = "1"
 apply_shared_umask()
 _PROTECTED_MERGE_DIRS = {"engine", "venv", ".git"}
 
@@ -163,6 +175,10 @@ except OSError as exc:
 
 migrate_legacy_process_env()
 load_dotenv(ENV_PATH, override=True)
+if SHARED_HOME_ENV:
+    # Shared mode is selected by the launcher, not by a project .env override.
+    os.environ["NOLTHIRA_SHARED_HOME"] = SHARED_HOME_ENV
+    os.environ["NOLTHIRA_SHARED_MODE"] = "1"
 
 def resolve_memory_db_path(
     raw_value: str | None,
