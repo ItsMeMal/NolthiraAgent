@@ -37,7 +37,10 @@ class ToolsetManagerTests(unittest.TestCase):
         self.assertIn("record_learning", researcher["disabled_tools"])
         self.assertIn("dismiss_learning_observation", researcher["disabled_tools"])
         self.assertNotIn("write_file", coder["disabled_tools"])
-        self.assertNotIn("memory", self.manager.resolve_profile("gateway")["enabled_toolsets"])
+        gateway = self.manager.resolve_profile("gateway")
+        default = self.manager.resolve_profile("default")
+        self.assertEqual(gateway["enabled_toolsets"], default["enabled_toolsets"])
+        self.assertEqual(gateway["disabled_tools"], default["disabled_tools"])
 
     def test_registry_policy_blocks_tools_and_aliases_at_execution_time(self):
         registry = ToolRegistry()
@@ -77,7 +80,7 @@ class ToolsetManagerTests(unittest.TestCase):
         self.assertEqual(reloaded.profile_for_platform("telegram"), "researcher")
         self.assertEqual(reloaded.profile_for_role("researcher"), "coder")
 
-    def test_gateway_registry_uses_read_oriented_profile_by_default(self):
+    def test_gateway_registry_matches_default_cli_profile_by_default(self):
         from nolthira.gateways.manager import GatewayManager
 
         registry = ToolRegistry()
@@ -97,20 +100,27 @@ class ToolsetManagerTests(unittest.TestCase):
 
         telegram_registry = gateways.gateways["telegram"].registry
         self.assertIsNotNone(telegram_registry.get("read_file"))
-        self.assertIsNone(telegram_registry.get("write_file"))
-        self.assertIsNone(telegram_registry.get("run_command"))
-        self.assertIsNone(telegram_registry.get("gateway_send"))
-        self.assertIsNone(telegram_registry.get("recall_memory"))
+        self.assertIsNotNone(telegram_registry.get("write_file"))
+        self.assertIsNotNone(telegram_registry.get("run_command"))
+        self.assertIsNotNone(telegram_registry.get("gateway_send"))
+        self.assertIsNotNone(telegram_registry.get("recall_memory"))
         # The main interactive registry remains unchanged.
         self.assertIsNotNone(registry.get("write_file"))
         self.assertIsNotNone(registry.get("run_command"))
 
-        self.manager.set_platform_profile("telegram", "coder")
-        gateways._apply_platform_profile("telegram")
-        self.assertIsNotNone(telegram_registry.get("write_file"))
-        self.assertIsNotNone(telegram_registry.get("run_command"))
+        # A gateway starts with the same capabilities as the CLI's default profile.
+        self.assertEqual(
+            [tool.name for tool in telegram_registry.get_all()],
+            [tool.name for tool in registry.get_all()],
+        )
 
-    def test_older_toolset_files_migrate_to_restricted_gateway_defaults(self):
+        # Operators can still explicitly select a narrower platform profile.
+        self.manager.set_platform_profile("telegram", "researcher")
+        gateways._apply_platform_profile("telegram")
+        self.assertIsNone(telegram_registry.get("write_file"))
+        self.assertIsNone(telegram_registry.get("run_command"))
+
+    def test_older_toolset_files_migrate_to_cli_parity_gateway_defaults(self):
         from nolthira.toolsets import _default_config
 
         legacy = _default_config()
@@ -126,10 +136,31 @@ class ToolsetManagerTests(unittest.TestCase):
         migrated = ToolsetManager(self.path)
 
         self.assertEqual(migrated.profile_for_platform("telegram"), "gateway")
-        self.assertNotIn("memory", migrated.resolve_profile("gateway")["enabled_toolsets"])
+        self.assertEqual(
+            migrated.resolve_profile("gateway")["enabled_toolsets"],
+            migrated.resolve_profile("default")["enabled_toolsets"],
+        )
         self.assertIn("record_learning", migrated.resolve_profile("researcher")["disabled_tools"])
         self.assertIn("dismiss_learning_observation", migrated.resolve_profile("researcher")["disabled_tools"])
         self.assertNotIn("memory", migrated.resolve_profile("gateway")["enabled_toolsets"])
+
+
+    def test_existing_v2_stock_gateway_profile_is_migrated_to_cli_parity(self):
+        from nolthira.toolsets import _default_config
+
+        existing = _default_config()
+        self.path.write_text(json.dumps(existing), encoding="utf-8")
+
+        migrated = ToolsetManager(self.path)
+
+        self.assertEqual(
+            migrated.resolve_profile("gateway")["enabled_toolsets"],
+            migrated.resolve_profile("default")["enabled_toolsets"],
+        )
+        self.assertEqual(
+            migrated.resolve_profile("gateway")["disabled_tools"],
+            migrated.resolve_profile("default")["disabled_tools"],
+        )
 
     def test_unknown_profiles_and_toolsets_are_rejected(self):
         with self.assertRaises(ToolsetConfigError):
