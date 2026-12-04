@@ -163,6 +163,22 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         SHARED_USERS+=("$SUDO_USER")
     fi
+
+    # A shared home cannot live inside, or above, any selected user's own
+    # ~/.nolthira path. Exact matches are valid canonical homes.
+    shared_home_real="$(readlink -m "$SHARED_HOME_ARG")"
+    preflight_accounts=("$(id -un)" "${SHARED_USERS[@]}")
+    for account in "${preflight_accounts[@]}"; do
+        account_home="$(getent passwd "$account" | cut -d: -f6)"
+        [[ -n "$account_home" ]] || continue
+        user_home_real="$(readlink -m "$account_home/.nolthira")"
+        if [[ "$shared_home_real" != "$user_home_real" ]] && \
+           { [[ "$shared_home_real" == "$user_home_real/"* ]] || [[ "$user_home_real" == "$shared_home_real/"* ]]; }; then
+            echo "Shared home must not be nested inside or above $account's ~/.nolthira." >&2
+            exit 1
+        fi
+    done
+
     declare -A seen_users=()
     for account in "${SHARED_USERS[@]}"; do
         [[ -n "$account" && -z "${seen_users[$account]:-}" ]] || continue
@@ -523,6 +539,36 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
             ln -sfn "$LAUNCHER" "$account_launcher"
         fi
     done
+    # Make every selected account's conventional ~/.nolthira path resolve
+    # to the one shared home. Preserve replaced directories as dated backups.
+    shared_home_real="$(readlink -m "$NOLTHIRA_HOME")"
+    for account in "${launcher_accounts[@]}"; do
+        account_home="$(getent passwd "$account" | cut -d: -f6)"
+        [[ -n "$account_home" && -d "$account_home" ]] || continue
+        account_nolthira="$account_home/.nolthira"
+        account_nolthira_real="$(readlink -m "$account_nolthira")"
+        [[ "$account_nolthira_real" == "$shared_home_real" ]] && continue
+
+        backup_path=""
+        if [[ -e "$account_nolthira" || -L "$account_nolthira" ]]; then
+            stamp="$(date +%Y%m%d%H%M%S)"
+            backup_path="$account_nolthira.pre-shared-$stamp"
+            suffix=0
+            while [[ -e "$backup_path" || -L "$backup_path" ]]; do
+                suffix=$((suffix + 1))
+                backup_path="$account_nolthira.pre-shared-$stamp-$suffix"
+            done
+            mv -- "$account_nolthira" "$backup_path"
+        fi
+        if ! ln -s "$NOLTHIRA_HOME" "$account_nolthira"; then
+            if [[ -n "$backup_path" && ( -e "$backup_path" || -L "$backup_path" ) ]]; then
+                mv -- "$backup_path" "$account_nolthira"
+            fi
+            echo "Could not link $account_nolthira to the shared home." >&2
+            exit 1
+        fi
+    done
+
     chmod 2770 "$NOLTHIRA_HOME"
     printf "${GREEN}  [OK] Shared home enabled at ${NOLTHIRA_HOME} (group: ${SHARED_GROUP})\\n${NC}"
     printf "${YELLOW}  [!] Selected users must start a new login session to receive the shared group.\\n${NC}"
