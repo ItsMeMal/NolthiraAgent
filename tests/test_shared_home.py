@@ -120,6 +120,14 @@ class SharedHomeMergeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 merge_home(home, home)
 
+    def test_nested_source_and_destination_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            source.mkdir()
+            target = source / ".nolthira"
+            with self.assertRaises(ValueError):
+                merge_home(source, target)
+
 
 if __name__ == "__main__":
     unittest.main()
