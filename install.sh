@@ -423,7 +423,7 @@ fi
 LAUNCHER="${BIN_DIR}/nolthira"
 cat <<EOF > "${LAUNCHER}"
 #!/usr/bin/env bash
-export PYTHONPATH="${ENGINE_DIR}:${PYTHONPATH}"
+export PYTHONPATH="${ENGINE_DIR}:\${PYTHONPATH}"
 if [ "${SHARED_INSTALL}" = "1" ]; then
     export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
     export NOLTHIRA_SHARED_MODE=1
