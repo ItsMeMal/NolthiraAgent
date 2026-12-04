@@ -165,9 +165,16 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
         SHARED_USERS+=("$SUDO_USER")
     fi
 
+    for account in "${SHARED_USERS[@]}"; do
+        if [[ ! "$account" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "Invalid shared account name: $account" >&2
+            exit 1
+        fi
+    done
+
     declare -A account_seen=()
     for account in "${SHARED_USERS[@]}" "$(id -un)"; do
-        [[ -n "$account" && -z "${account_seen[$account]:-}" ]] || continue
+        [[ -n "$account" && -z "${account_seen["$account"]:-}" ]] || continue
         account_seen["$account"]=1
         SHARED_ACCOUNTS+=("$account")
     done
@@ -190,7 +197,7 @@ if [[ -n "$SHARED_HOME_ARG" ]]; then
 
     declare -A seen_users=()
     for account in "${SHARED_USERS[@]}"; do
-        [[ -n "$account" && -z "${seen_users[$account]:-}" ]] || continue
+        [[ -n "$account" && -z "${seen_users["$account"]:-}" ]] || continue
         seen_users["$account"]=1
         if [[ ! "$account" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
             echo "Invalid shared account name: $account" >&2
@@ -540,7 +547,7 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     launcher_accounts=("${SHARED_ACCOUNTS[@]}")
     declare -A linked_accounts=()
     for account in "${launcher_accounts[@]}"; do
-        [[ -n "$account" && -z "${linked_accounts[$account]:-}" ]] || continue
+        [[ -n "$account" && -z "${linked_accounts["$account"]:-}" ]] || continue
         linked_accounts["$account"]=1
         account_home="$(getent passwd "$account" | cut -d: -f6)"
         [[ -n "$account_home" ]] || continue
