@@ -89,7 +89,91 @@ if [ "$IS_TERMUX" -eq 1 ]; then
     printf "${GREEN}  [OK] Android API level: ${ANDROID_API_LEVEL}\\n${NC}"
 fi
 
-printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${HOME}/.nolthira\n"
+# Optional shared installation. This remains opt-in; the default stays per-user.
+SHARED_HOME_ARG=""
+SHARED_GROUP="nolthira"
+SHARED_USERS=()
+MERGE_FROM=()
+SHARED_INSTALL=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --shared-home)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "Missing path for --shared-home" >&2; exit 2; }
+            SHARED_HOME_ARG="$2"; shift 2 ;;
+        --shared-group)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "Missing name for --shared-group" >&2; exit 2; }
+            SHARED_GROUP="$2"; shift 2 ;;
+        --shared-users)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "Missing user list for --shared-users" >&2; exit 2; }
+            IFS=',' read -r -a parsed_users <<< "$2"
+            for account in "\${parsed_users[@]}"; do
+                [[ -n "$account" ]] && SHARED_USERS+=("$account")
+            done
+            shift 2 ;;
+        --merge-from)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "Missing path for --merge-from" >&2; exit 2; }
+            MERGE_FROM+=("$2"); shift 2 ;;
+        -h|--help)
+            cat <<'HELP'
+Usage: install.sh [--shared-home PATH] [--shared-group GROUP]
+                  [--shared-users USER[,USER...]] [--merge-from PATH ...]
+
+Default installation remains per-user at ~/.nolthira.
+Shared mode is opt-in and requires root on Linux. All named users share the
+same engine, virtual environment, provider credentials, OAuth state, memory,
+skills, sessions, and other persistent data. Source directories passed with
+--merge-from are preserved; existing destination configuration wins conflicts.
+HELP
+            exit 0 ;;
+        *)
+            echo "Unknown installer option: $1" >&2
+            exit 2 ;;
+    esac
+done
+
+if [[ -n "$SHARED_HOME_ARG" ]]; then
+    if [[ "$PLATFORM" != "Linux" || "$IS_TERMUX" -eq 1 ]]; then
+        echo "Shared installation is currently supported on standard Linux hosts only." >&2
+        exit 1
+    fi
+    if [[ "$(id -u)" -ne 0 ]]; then
+        echo "Run shared installation as root so group permissions can be configured safely." >&2
+        exit 1
+    fi
+    case "$SHARED_HOME_ARG" in
+        /*) ;;
+        *) echo "--shared-home must be an absolute path." >&2; exit 2 ;;
+    esac
+    if ! command -v getent >/dev/null 2>&1 || ! command -v groupadd >/dev/null 2>&1 || ! command -v usermod >/dev/null 2>&1; then
+        echo "Shared installation requires getent, groupadd, and usermod." >&2
+        exit 1
+    fi
+    if ! getent group "$SHARED_GROUP" >/dev/null 2>&1; then
+        groupadd --system "$SHARED_GROUP"
+    fi
+    if [[ -n "\${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+        SHARED_USERS+=("$SUDO_USER")
+    fi
+    declare -A seen_users=()
+    for account in "\${SHARED_USERS[@]}"; do
+        [[ -n "$account" && -z "\${seen_users[$account]:-}" ]] || continue
+        seen_users["$account"]=1
+        if ! id "$account" >/dev/null 2>&1; then
+            echo "Shared user does not exist: $account" >&2
+            exit 1
+        fi
+        if [[ "$account" != "root" ]]; then
+            usermod -aG "$SHARED_GROUP" "$account"
+        fi
+    done
+    NOLTHIRA_HOME="$SHARED_HOME_ARG"
+    SHARED_INSTALL=1
+    umask 0007
+else
+    NOLTHIRA_HOME="\${HOME}/.nolthira"
+fi
+
+printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${NOLTHIRA_HOME}\n"
 printf "  ────────────────────────────────────────────────────────────\n${NC}"
 echo ""
 
@@ -134,7 +218,6 @@ printf "${GREEN}  [OK] Found Git\n${NC}"
 
 # 3. Migrate legacy ~/.nexus into canonical ~/.nolthira.
 LEGACY_HOME="${HOME}/.nexus"
-NOLTHIRA_HOME="${HOME}/.nolthira"
 
 merge_missing_home_entries() {
     local source_dir="$1"
@@ -158,7 +241,7 @@ merge_missing_home_entries() {
     rmdir "$source_dir" 2>/dev/null || true
 }
 
-if [[ -d "$LEGACY_HOME" && ! -L "$LEGACY_HOME" ]]; then
+if [[ "$SHARED_INSTALL" -eq 0 && -d "$LEGACY_HOME" && ! -L "$LEGACY_HOME" ]]; then
     if [[ ! -e "$NOLTHIRA_HOME" && ! -L "$NOLTHIRA_HOME" ]]; then
         mv -- "$LEGACY_HOME" "$NOLTHIRA_HOME"
     else
@@ -292,6 +375,20 @@ else
 fi
 printf "${GREEN}  [OK] Dependencies installed successfully.\n${NC}"
 
+# 6a. Optionally import other user homes without deleting or overwriting source data.
+if [[ "$SHARED_INSTALL" -eq 1 && \${#MERGE_FROM[@]} -gt 0 ]]; then
+    for source_home in "\${MERGE_FROM[@]}"; do
+        [[ -d "$source_home" ]] || { echo "Merge source does not exist: $source_home" >&2; exit 1; }
+        if [[ "$(readlink -f "$source_home")" == "$(readlink -f "$NOLTHIRA_HOME")" ]]; then
+            echo "Skipping merge source identical to shared home: $source_home"
+            continue
+        fi
+        printf "\${CYAN}  [..] Merging missing data from \${source_home}...\\n\${NC}"
+        NOLTHIRA_SHARED_HOME="$NOLTHIRA_HOME" NOLTHIRA_SHARED_MODE=1 PYTHONPATH="\${ENGINE_DIR}:\${PYTHONPATH}" \
+            "\${RUN_PYTHON}" -m nolthira.migrate_shared_home --source "$source_home" --target "$NOLTHIRA_HOME"
+    done
+fi
+
 # 7. Setup default ~/.nolthira/.env if not present
 GLOBAL_ENV="${NOLTHIRA_HOME}/.env"
 EXAMPLE_ENV="${ENGINE_DIR}/.env.example"
@@ -314,6 +411,11 @@ LAUNCHER="${BIN_DIR}/nolthira"
 cat <<EOF > "${LAUNCHER}"
 #!/usr/bin/env bash
 export PYTHONPATH="${ENGINE_DIR}:\${PYTHONPATH}"
+if [ "${SHARED_INSTALL}" = "1" ]; then
+    export NOLTHIRA_SHARED_HOME="${NOLTHIRA_HOME}"
+    export NOLTHIRA_SHARED_MODE=1
+    umask 0007
+fi
 exec "${RUN_PYTHON}" -m nolthira.cli "\$@"
 EOF
 chmod +x "${LAUNCHER}"
@@ -358,6 +460,32 @@ for sys_dir in "${SYSTEM_PATH_DIRS[@]}"; do
         fi
     fi
 done
+
+# 9a. Finalize group-shared permissions and route selected accounts to
+# the same launcher. No account name or machine path is baked into project code.
+if [[ "$SHARED_INSTALL" -eq 1 ]]; then
+    chgrp -R "$SHARED_GROUP" "$NOLTHIRA_HOME"
+    find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
+    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
+
+    launcher_accounts=("root" "\${SHARED_USERS[@]}")
+    declare -A linked_accounts=()
+    for account in "\${launcher_accounts[@]}"; do
+        [[ -n "$account" && -z "\${linked_accounts[$account]:-}" ]] || continue
+        linked_accounts["$account"]=1
+        account_home="$(getent passwd "$account" | cut -d: -f6)"
+        [[ -n "$account_home" ]] || continue
+        account_bin="\${account_home}/.nolthira/bin"
+        account_launcher="\${account_bin}/nolthira"
+        mkdir -p "$account_bin"
+        if [[ "$(readlink -m "$account_launcher")" != "$(readlink -m "$LAUNCHER")" ]]; then
+            ln -sfn "$LAUNCHER" "$account_launcher"
+        fi
+    done
+    chmod 2770 "$NOLTHIRA_HOME"
+    printf "\${GREEN}  [OK] Shared home enabled at \${NOLTHIRA_HOME} (group: \${SHARED_GROUP})\\n\${NC}"
+    printf "\${YELLOW}  [!] Selected users must start a new login session to receive the shared group.\\n\${NC}"
+fi
 
 # 10. Configure shell profile for permanent PATH fallback
 SHELL_CONFIGS=()
