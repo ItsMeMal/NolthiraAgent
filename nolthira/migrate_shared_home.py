@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,66 @@ def _merge_providers(source: Path, destination: Path) -> dict[str, int]:
     return stats
 
 
+def merge_mcp_config(source: Path, target_home: Path) -> dict[str, int]:
+    """Merge one account-level MCP config into the shared global MCP catalog."""
+    stats = {"mcp_servers_added": 0, "mcp_conflicts_kept": 0}
+    source = Path(source).expanduser()
+    if not source.is_file():
+        return stats
+    try:
+        incoming = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return stats
+    if not isinstance(incoming, dict):
+        return stats
+    incoming_servers = incoming.get("mcpServers", incoming.get("servers", {}))
+    if not isinstance(incoming_servers, dict):
+        return stats
+
+    target_dir = Path(target_home).expanduser() / ".agents"
+    destination = target_dir / "mcp.json"
+    try:
+        existing = json.loads(destination.read_text(encoding="utf-8")) if destination.is_file() else {
+            "mcpServers": {}
+        }
+    except (OSError, json.JSONDecodeError):
+        return stats
+    if not isinstance(existing, dict):
+        return stats
+
+    key = "mcpServers" if "mcpServers" in existing or "servers" not in existing else "servers"
+    current_servers = existing.setdefault(key, {})
+    if not isinstance(current_servers, dict):
+        return stats
+    for name, definition in incoming_servers.items():
+        if name not in current_servers:
+            current_servers[name] = definition
+            stats["mcp_servers_added"] += 1
+        elif current_servers[name] != definition:
+            stats["mcp_conflicts_kept"] += 1
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    set_directory_permissions(target_dir)
+    fd, temp_name = tempfile.mkstemp(prefix=".mcp-", suffix=".tmp", dir=str(target_dir))
+    temp_path = Path(temp_name)
+    try:
+        set_file_permissions(temp_path)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\\n") as handle:
+            json.dump(existing, handle, indent=2, ensure_ascii=False)
+            handle.write("\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, destination)
+        set_file_permissions(destination)
+    except Exception:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return stats
+
+
 def merge_home(source: Path, target: Path) -> dict[str, Any]:
     source = source.expanduser().resolve()
     target = target.expanduser().resolve()
@@ -173,11 +234,23 @@ def merge_home(source: Path, target: Path) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Merge an existing Nolthira home into shared storage.")
-    parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--target", required=True, type=Path)
+    parser.add_argument("--mcp-source", action="append", default=[], type=Path)
     args = parser.parse_args()
-    stats = merge_home(args.source, args.target)
-    print(json.dumps({"source": str(args.source), "target": str(args.target), "stats": stats}, indent=2))
+    if args.source is None and not args.mcp_source:
+        parser.error("provide --source and/or --mcp-source")
+    stats: dict[str, Any] = {}
+    if args.source is not None:
+        stats["home"] = merge_home(args.source, args.target)
+    if args.mcp_source:
+        merged_mcp = {"mcp_servers_added": 0, "mcp_conflicts_kept": 0}
+        for mcp_source in args.mcp_source:
+            item = merge_mcp_config(mcp_source, args.target)
+            merged_mcp["mcp_servers_added"] += item["mcp_servers_added"]
+            merged_mcp["mcp_conflicts_kept"] += item["mcp_conflicts_kept"]
+        stats["mcp"] = merged_mcp
+    print(json.dumps({"source": str(args.source) if args.source else None, "target": str(args.target), "stats": stats}, indent=2))
 
 
 if __name__ == "__main__":
