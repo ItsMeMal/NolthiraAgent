@@ -567,8 +567,11 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
         # Fold account-level MCP catalogs into one shared global config.
         for mcp_source in \
             "$account_home/.agents/mcp.json" \
+            "$account_home/.agents/mcp_servers.json" \
             "$account_home/.config/nolthira/mcp.json" \
-            "$account_home/.config/nexus/mcp.json"; do
+            "$account_home/.config/nolthira/mcp_servers.json" \
+            "$account_home/.config/nexus/mcp.json" \
+            "$account_home/.config/nexus/mcp_servers.json"; do
             if [[ -f "$mcp_source" ]]; then
                 NOLTHIRA_SHARED_HOME="$NOLTHIRA_HOME" NOLTHIRA_SHARED_MODE=1 PYTHONPATH="${ENGINE_DIR}:${PYTHONPATH}" \
                     "${RUN_PYTHON}" -m nolthira.migrate_shared_home --target "$NOLTHIRA_HOME" --mcp-source "$mcp_source" >/dev/null
