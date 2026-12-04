@@ -377,7 +377,15 @@ class CheckpointManager:
                             handle.write(data)
                             handle.flush()
                             os.fsync(handle.fileno())
-                        set_file_permissions(Path(temp_name))
+                        original_mode = mode_bits & 0o777
+                        shared_mode = original_mode | stat.S_IRGRP | stat.S_IWGRP
+                        if original_mode & stat.S_IXUSR:
+                            shared_mode |= stat.S_IXGRP
+                        set_file_permissions(
+                            Path(temp_name),
+                            private_mode=original_mode,
+                            shared_mode=shared_mode,
+                        )
                         staged.append((target, temp_name, mode_bits))
                     except Exception:
                         try:
