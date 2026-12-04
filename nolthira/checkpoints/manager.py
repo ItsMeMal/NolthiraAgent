@@ -205,7 +205,9 @@ class CheckpointManager:
                         "checkpoint-manifest.json",
                         json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
                     )
+                set_file_permissions(Path(temp_name))
                 os.replace(temp_name, destination)
+                set_file_permissions(destination)
             except Exception:
                 try:
                     os.unlink(temp_name)
