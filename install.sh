@@ -542,7 +542,7 @@ done
 if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     chgrp -R "$SHARED_GROUP" "$NOLTHIRA_HOME"
     find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
-    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
+    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX,o-rwx {} +
 
     launcher_accounts=("${SHARED_ACCOUNTS[@]}")
     declare -A linked_accounts=()
@@ -582,7 +582,7 @@ if [[ "$SHARED_INSTALL" -eq 1 ]]; then
     # ownership and group-write access again after importing them.
     chgrp -R "$SHARED_GROUP" "$NOLTHIRA_HOME"
     find "$NOLTHIRA_HOME" -type d -exec chmod 2770 {} +
-    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX {} +
+    find "$NOLTHIRA_HOME" -type f -exec chmod g+rwX,o-rwx {} +
 
     # Make every selected account's conventional ~/.nolthira path resolve
     # to the one shared home. Preserve replaced directories as dated backups.
