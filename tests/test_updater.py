@@ -11,7 +11,7 @@ from nolthira import updater
 from nolthira.ui import tui
 
 
-class UpdateCacheTests(unittest.TestCase):
+class UpdateCacheTests(unittest.IsolatedAsyncioTestCase):
     async def test_rest_api_403_uses_git_ls_remote_fallback(self):
         class ForbiddenResponse:
             status_code = 403
