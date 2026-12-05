@@ -143,9 +143,12 @@ class UpdateCheckErrorTests(unittest.IsolatedAsyncioTestCase):
             async def get(self, url):
                 raise httpx.ConnectError("offline")
 
+        async def offline_git_fallback():
+            return None, "offline"
+
         with patch.object(updater, "get_local_commit", return_value="a" * 40), patch.object(
             updater.httpx, "AsyncClient", return_value=OfflineClient()
-        ):
+        ), patch.object(updater, "_fetch_remote_sha_via_git", side_effect=offline_git_fallback):
             result = await updater.check_for_update(force=True)
 
         self.assertFalse(result["update_available"])

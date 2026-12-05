@@ -157,7 +157,7 @@ async def _fetch_remote_sha_via_git() -> tuple[Optional[str], Optional[str]]:
             except Exception:
                 pass
         return None, f"git ls-remote timed out after {int(GIT_FALLBACK_TIMEOUT_SECONDS)} seconds"
-    except (OSError, asyncio.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git ls-remote unavailable: {exc.__class__.__name__}"
 
 
