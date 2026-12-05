@@ -17,6 +17,42 @@ class SkillLifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_task_skill_selector_reserves_matching_workspace_and_plugin_skills(self):
+        from nolthira.core.agent import _select_task_skills
+
+        workspace = self.external / "project"
+        project_skill = workspace / ".skills" / "project-conventions" / "SKILL.md"
+        plugin_skill = workspace / "plugins" / "design-plugin" / "skills" / "design-audit" / "SKILL.md"
+        bundled_skill = self.external / "bundled" / "frontend-design" / "SKILL.md"
+        entries = (
+            (project_skill, "project-conventions", "Project workspace conventions for UI design and frontend implementation."),
+            (plugin_skill, "design-audit", "Plugin skill for UI layout design, review, and accessibility."),
+            (bundled_skill, "frontend-design", "Distinctive frontend UI design, layout, and typography."),
+        )
+        for path, name, description in entries:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                f"---\\nname: {name}\\ndescription: {description}\\n---\\n\\nUse this task guidance.\\n",
+                encoding="utf-8",
+            )
+        manager = SkillManager(
+            self.primary,
+            extra_dirs=[workspace / ".skills", workspace / "plugins" / "design-plugin" / "skills", self.external / "bundled"],
+        )
+        selected = _select_task_skills(
+            manager,
+            "design a UI layout for this project and review the frontend",
+            workspace_dir=workspace,
+            top_k=12,
+            max_skills=4,
+        )
+        names = [skill.name for skill in selected]
+        self.assertIn("project-conventions", names)
+        self.assertIn("design-audit", names)
+        self.assertIn("frontend-design", names)
+        self.assertLess(names.index("project-conventions"), names.index("frontend-design"))
+        self.assertLess(names.index("design-audit"), names.index("frontend-design"))
+
     def test_visual_ui_requests_match_product_specific_art_direction_skill(self):
         self.external.mkdir(parents=True)
         skill_file = self.external / "ui-art-direction" / "SKILL.md"
