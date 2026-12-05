@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from rich.console import Console
@@ -37,7 +37,7 @@ class UpdateCacheTests(unittest.TestCase):
             with patch.object(updater, "CACHE_FILE", cache), patch.object(
                 updater, "get_local_commit", return_value="a" * 40
             ), patch.object(updater.httpx, "AsyncClient", return_value=ForbiddenClient()), patch.object(
-                updater, "_fetch_remote_sha_via_git", return_value=__import__("asyncio").sleep(0, result=(remote_sha, None))
+                updater, "_fetch_remote_sha_via_git", new=AsyncMock(return_value=(remote_sha, None))
             ) as git_fallback:
                 result = await updater.check_for_update(force=True)
 
