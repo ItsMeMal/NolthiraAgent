@@ -54,6 +54,7 @@ class SkillLifecycleTests(unittest.TestCase):
         self.assertLess(names.index("design-audit"), names.index("frontend-design"))
 
     def test_bundled_design_and_writing_skills_route_by_task_domain(self):
+        self.external.mkdir(parents=True, exist_ok=True)
         skill_defs = (
             ("antislop", "Anti-slop rules for UI generation and frontend design."),
             ("antislop-ui", "UI visual design layout components and motion."),

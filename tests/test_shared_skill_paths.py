@@ -18,8 +18,9 @@ class SharedSkillPathTests(unittest.TestCase):
                 "nolthira.skills.manager.NOLTHIRA_HOME", shared_home
             ), patch.dict(os.environ, {"NOLTHIRA_SHARED_HOME": str(shared_home)}):
                 paths = _default_skill_search_paths()
-            self.assertNotIn(private_skills, paths)
-            self.assertIn(Path(tmp) / "shared" / "skills", paths)
+            normalized_paths = {path.resolve() for path in paths}
+            self.assertNotIn(private_skills.resolve(), normalized_paths)
+            self.assertIn((Path(tmp) / "shared" / "skills").resolve(), normalized_paths)
 
     def test_workspace_and_plugin_skill_roots_are_discovered_before_bundled_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,7 +65,7 @@ class SharedSkillPathTests(unittest.TestCase):
             ):
                 os.environ.pop("NOLTHIRA_SHARED_HOME", None)
                 paths = _default_skill_search_paths()
-            self.assertIn(private_skills, paths)
+            self.assertIn(private_skills.resolve(), {path.resolve() for path in paths})
 
 
 if __name__ == "__main__":
