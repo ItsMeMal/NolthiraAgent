@@ -4,7 +4,7 @@ import re
 import os
 import tempfile
 
-from ..config import NOLTHIRA_HOME
+from ..config import NOLTHIRA_HOME, WORKSPACE_DIR
 from ..storage import set_directory_permissions, set_file_permissions, shared_home_enabled
 
 
@@ -69,34 +69,25 @@ def _extract_skill_description(text: str) -> str:
 
 
 def _default_skill_search_paths() -> List[Path]:
-    """
-    Return all candidate directories to search for skills, in priority order:
-    1. Local workspace .skills/ (project-specific)
-    2. NOLTHIRA_SKILLS_DIR env override
-    3. ~/.nolthira/skills/ (Nolthira global)
-    4. ~/.agents/skills/ (shared agents convention — Linux/Mac/Windows)
-    5. ~/.agents/nolthira/skills/ (Nolthira sub-namespace)
-    6. Codebase .skills/ (bundled)
-    """
+    """Find workspace, installed plugin, user and bundled skills in precedence order."""
+    workspace_dir = Path(WORKSPACE_DIR).expanduser()
     agents_home = Path.home() / ".agents"
     nolthira_home = NOLTHIRA_HOME
     codebase_root = Path(__file__).resolve().parent.parent.parent
-
     shared_mode = bool(os.getenv("NOLTHIRA_SHARED_HOME"))
 
-    # Migrate skills previously stored under ~/.agents/nexus/skills only in
-    # per-user mode. Shared mode must not mutate one account's private home.
+    # Preserve the legacy migration only for per-user installations.
     legacy_skills = agents_home / "nexus" / "skills"
-    nolthira_skills = agents_home / "nolthira" / "skills"
+    nolthira_agents_skills = agents_home / "nolthira" / "skills"
     if not shared_mode and legacy_skills.is_dir():
         try:
-            if not nolthira_skills.exists():
-                nolthira_skills.parent.mkdir(parents=True, exist_ok=True)
-                legacy_skills.replace(nolthira_skills)
+            if not nolthira_agents_skills.exists():
+                nolthira_agents_skills.parent.mkdir(parents=True, exist_ok=True)
+                legacy_skills.replace(nolthira_agents_skills)
             else:
                 import shutil
                 for legacy_item in legacy_skills.iterdir():
-                    target = nolthira_skills / legacy_item.name
+                    target = nolthira_agents_skills / legacy_item.name
                     if not target.exists():
                         shutil.move(str(legacy_item), str(target))
                 try:
@@ -104,36 +95,66 @@ def _default_skill_search_paths() -> List[Path]:
                 except OSError:
                     pass
         except OSError:
-            # Keep any conflicting or locked legacy skill files untouched.
             pass
 
     candidates: List[Optional[Path]] = [
-        Path.cwd() / ".skills",
-        Path(os.getenv("NOLTHIRA_SKILLS_DIR", "")) if os.getenv("NOLTHIRA_SKILLS_DIR") else None,
+        workspace_dir / ".skills",
+        workspace_dir / ".agents" / "skills",
+        workspace_dir / ".claude" / "skills",
+        workspace_dir / ".codex" / "skills",
+        workspace_dir / ".github" / "skills",
+        Path(os.getenv("NOLTHIRA_SKILLS_DIR", "")).expanduser()
+        if os.getenv("NOLTHIRA_SKILLS_DIR") else None,
         nolthira_home / "skills",
     ]
     if not shared_mode:
         candidates.extend([
             agents_home / "skills",
-            agents_home / "nolthira" / "skills",
+            nolthira_agents_skills,
+            Path.home() / ".claude" / "skills",
+            Path.home() / ".codex" / "skills",
         ])
-    candidates.append(codebase_root / ".skills")  # bundled core skills (incl. vercel-labs/agent-skills)
 
-    # Auto-discover skills bundled inside plugins (e.g., plugins/superpowers/skills)
-    for plugin_root in (Path.cwd() / "plugins", nolthira_home / "plugins", codebase_root / "plugins"):
-        if plugin_root.exists() and plugin_root.is_dir():
-            for p_sub in sorted(plugin_root.iterdir()):
-                if p_sub.is_dir() and (p_sub / "skills").is_dir():
-                    candidates.append(p_sub / "skills")
-    # Deduplicate while preserving order
+    # Scan plugin roots from the active workspace, Nolthira home and source checkout.
+    plugin_roots = (
+        workspace_dir / "plugins",
+        workspace_dir / ".claude" / "plugins",
+        workspace_dir / ".codex" / "plugins",
+        nolthira_home / "plugins",
+        codebase_root / "plugins",
+    )
+    for plugin_root in plugin_roots:
+        if not plugin_root.is_dir():
+            continue
+        try:
+            plugin_dirs = sorted(plugin_root.iterdir())
+        except OSError:
+            continue
+        for plugin_dir in plugin_dirs:
+            if not plugin_dir.is_dir():
+                continue
+            for relative in ("skills", ".agents/skills", ".claude/skills", ".codex/skills"):
+                candidate = plugin_dir / relative
+                if candidate.is_dir():
+                    candidates.append(candidate)
+
+    # Bundled skills are the fallback and cannot shadow local project/plugin guidance.
+    candidates.append(codebase_root / ".skills")
+
     seen = set()
-    result = []
-    for p in candidates:
-        if p and str(p) not in seen:
-            seen.add(str(p))
-            result.append(p)
+    result: List[Path] = []
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        key = str(resolved).casefold() if os.name == "nt" else str(resolved)
+        if key not in seen:
+            seen.add(key)
+            result.append(resolved)
     return result
-
 
 class SkillManager:
     def __init__(self, skills_dir: Path, extra_dirs: Optional[List[Path]] = None):
@@ -284,7 +305,7 @@ class SkillManager:
             ({"rencana", "plan", "arsitektur", "blueprint", "brainstorm"},
              {"brainstorming", "writing", "plans"}),
             ({"ui", "ux", "visual", "visuals", "layout", "interface", "antarmuka", "desain", "design", "typography", "tipografi", "warna", "color", "grafis", "graphic", "poster", "branding", "brand", "ilustrasi", "illustration", "dashboard", "mobile", "desktop", "frontend", "website", "web", "aplikasi", "app", "landing"},
-             {"ui-art-direction", "art-direction", "visual-design", "product-design", "design-system", "anti-template", "interaction-design"}),
+             {"ui-art-direction", "art-direction", "visual-design", "product-design", "design-system", "anti-template", "interaction-design", "antislop", "antislop-ui", "ui-ux-pro-max", "frontend-design", "high-end-visual-design", "design-taste-frontend"}),
             ({"git", "commit", "branch", "worktree"},
              {"git", "worktrees", "branch"}),
         ]
@@ -313,9 +334,22 @@ class SkillManager:
                     score += 4
                 elif tok in desc_words:
                     score += 2
-            # Small tie-breaker boost for bundled repo / superpowers skills
-            fp_low = str(skill.file_path).lower()
-            if score > 0 and (".skills" in fp_low or "superpowers" in fp_low):
+            # Prefer matching project- and plugin-owned guidance over bundled defaults.
+            try:
+                resolved_path = skill.file_path.resolve()
+                path_parts = {part.lower() for part in resolved_path.parts}
+            except OSError:
+                resolved_path = skill.file_path
+                path_parts = {part.lower() for part in skill.file_path.parts}
+            if score > 0 and "plugins" in path_parts:
+                score += 6
+            elif score > 0:
+                try:
+                    if resolved_path.is_relative_to(Path(WORKSPACE_DIR).resolve()):
+                        score += 5
+                except (OSError, ValueError):
+                    pass
+            if score > 0 and (".skills" in str(skill.file_path).lower() or "superpowers" in str(skill.file_path).lower()):
                 score += 1
             if score >= 3:
                 scored.append((score, skill))
