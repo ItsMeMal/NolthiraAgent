@@ -53,6 +53,40 @@ class SkillLifecycleTests(unittest.TestCase):
         self.assertLess(names.index("project-conventions"), names.index("frontend-design"))
         self.assertLess(names.index("design-audit"), names.index("frontend-design"))
 
+    def test_bundled_design_and_writing_skills_route_by_task_domain(self):
+        skill_defs = (
+            ("antislop", "Anti-slop rules for UI generation and frontend design."),
+            ("antislop-ui", "UI visual design layout components and motion."),
+            ("ui-ux-pro-max", "UI UX design system color typography layout and responsive UX."),
+            ("frontend-design", "Distinctive frontend design visual identity and layout."),
+            ("high-end-visual-design", "High-end luxury premium agency-grade visual design."),
+            ("stop-slop", "Remove AI writing patterns from prose and copywriting."),
+            ("antislop-copywriting", "Anti-slop writing copy CTAs and interface copy."),
+            ("antislop-human", "Accessibility contrast keyboard focus and WCAG."),
+            ("antislop-layoutmobile", "Responsive mobile layout breakpoints overflow and tap targets."),
+        )
+        for name, description in skill_defs:
+            (self.external / f"{name}.md").write_text(
+                f"# {name}\nDescription: {description}\n\nUse these domain-specific instructions.\n",
+                encoding="utf-8",
+            )
+
+        ui = [s.name for s in self.manager.match_skills("design a product UI and improve frontend layout typography", top_k=12)]
+        writing = [s.name for s in self.manager.match_skills("rewrite this marketing copy and article to remove AI prose patterns", top_k=12)]
+        premium = [s.name for s in self.manager.match_skills("create a premium luxury high end agency visual design", top_k=12)]
+        accessibility = [s.name for s in self.manager.match_skills("audit WCAG accessibility and keyboard focus contrast", top_k=12)]
+        responsive = [s.name for s in self.manager.match_skills("fix mobile responsive breakpoints and overflow", top_k=12)]
+
+        self.assertIn("antislop", ui)
+        self.assertIn("antislop-ui", ui)
+        self.assertIn("ui-ux-pro-max", ui)
+        self.assertIn("frontend-design", ui)
+        self.assertIn("stop-slop", writing)
+        self.assertIn("antislop-copywriting", writing)
+        self.assertIn("high-end-visual-design", premium)
+        self.assertIn("antislop-human", accessibility)
+        self.assertIn("antislop-layoutmobile", responsive)
+
     def test_visual_ui_requests_match_product_specific_art_direction_skill(self):
         self.external.mkdir(parents=True)
         skill_file = self.external / "ui-art-direction" / "SKILL.md"
