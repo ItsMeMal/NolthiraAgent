@@ -283,6 +283,8 @@ class SkillManager:
              {"test", "tdd", "verification"}),
             ({"rencana", "plan", "arsitektur", "blueprint", "brainstorm"},
              {"brainstorming", "writing", "plans"}),
+            ({"ui", "ux", "visual", "visuals", "layout", "interface", "antarmuka", "desain", "design", "typography", "tipografi", "warna", "color", "grafis", "graphic", "poster", "branding", "brand", "ilustrasi", "illustration", "dashboard", "mobile", "desktop", "frontend", "website", "web", "aplikasi", "app", "landing"},
+             {"ui-art-direction", "art-direction", "visual-design", "product-design", "design-system", "anti-template", "interaction-design"}),
             ({"git", "commit", "branch", "worktree"},
              {"git", "worktrees", "branch"}),
         ]

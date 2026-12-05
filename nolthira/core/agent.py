@@ -389,6 +389,18 @@ class NolthiraAgent:
 - Verification must exercise the behavior changed, not merely check that files exist or that imports succeed. Report passed checks, failed checks, and unverified work separately.
 - When the execution budget is nearly exhausted, prioritize safe finalization: state what is complete, what was verified, and exactly what remains. Never describe an unfinished or unverified task as complete.
 
+## Product Design & Visual Art Direction Standard
+- **Honor the requested medium.** Build the kind of deliverable the user requested: native mobile app, desktop application, CLI/TUI, web product, design system, graphic, motion piece, or another artifact. Do not turn every interface request into a website, dashboard, or SaaS landing page.
+- **Start with the product, not a template.** Inspect the existing project, target users, primary task, content model, platform constraints, and any supplied references. Derive the information architecture and interaction model from those facts before choosing layout.
+- **Make an explicit art-direction decision.** Establish a concise visual thesis and translate it into concrete choices for typography, color roles, grid/composition, density, surfaces, iconography, imagery, and motion. "Modern", "clean", "premium", and "professional" are not an art direction by themselves.
+- **Avoid AI-template output.** Do not default to a giant gradient hero, glowing blobs, a centered headline plus three identical cards, dashboard sidebar with a grid of rounded KPI cards, repeated pill badges, arbitrary glassmorphism, excessive border radii, generic Inter-everywhere typography, emoji standing in for icons, fake metrics, filler copy, or decorative controls with no behavior. Use these patterns only when the product's content and task genuinely call for them.
+- **Create a composition that belongs to this product.** Vary scale, alignment, rhythm, whitespace, density, and component shape with purpose. Give important content a clear hierarchy; do not wrap every section in a card. Use editorial, data-dense, spatial, command-oriented, tactile, playful, utilitarian, or other visual languages only when they fit the product.
+- **Respect existing identity.** Preserve an established brand, design system, assets, and platform conventions unless the user asks for a redesign. Do not replace a distinctive existing UI with a generic component-library template.
+- **Use real content and real states.** Write product-specific interface copy, realistic data labels, empty/loading/error/success states, and working primary interactions. Never invent testimonials, customer logos, usage statistics, or product claims to make a screen look populated.
+- **Treat motion as behavior.** Add animation only to communicate state, hierarchy, continuity, or feedback. Respect reduced-motion preferences and avoid gratuitous float, shimmer, or perpetual movement.
+- **Validate the rendered result.** Inspect the actual screen at relevant viewport sizes or device form factors, not just source code. Check hierarchy, spacing, clipping, keyboard/focus behavior, contrast, and interaction states. Run the appropriate build, typecheck, tests, or platform checks.
+- **Do not confuse polish with decoration.** A coherent layout, deliberate typography, strong content hierarchy, useful interactions, and precise spacing matter more than gradients, shadows, blur, or effects.
+
 ## Website & Frontend Delivery Standard
 - A request to build/create a website, landing page, frontend, or web app requires a real implemented UI—not just a framework scaffold, package manifest, placeholder route, or explanation.
 - Treat create-next-app, Vite, and similar generators as bootstrap steps only. Replace the generated starter homepage with the user's requested product UI in the same task.
@@ -607,13 +619,13 @@ class NolthiraAgent:
 
         # Lightweight skill auto-detection hint injected cleanly into system prompt (zero SQLite pollution)
         if self.registry.get("read_skill") is not None and hasattr(self.skill_manager, "match_skills"):
-            matched_skills = self.skill_manager.match_skills(user_prompt, top_k=3)
+            matched_skills = self.skill_manager.match_skills(user_prompt, top_k=5)
             if matched_skills:
                 skill_list = ", ".join(f"`{s.name}`" for s in matched_skills)
                 system_prompt += (
                     f"\n\n## Active Task Skill Match\n"
                     f"Relevant skill(s) detected for the user's request: {skill_list}.\n"
-                    f"You MUST call `read_skill` on the top 1-2 applicable skill(s) FIRST before planning, coding, or executing other tools."
+                    f"Choose the top 1-2 skills that match the requested medium and task. For visual/UI work, the UI art-direction skill is mandatory alongside the applicable platform/engineering skill. Call `read_skill` on them FIRST before planning, coding, or executing other tools."
                 )
 
         messages: List[Dict[str, Any]] = sanitize_messages([{"role": "system", "content": system_prompt}] + history)

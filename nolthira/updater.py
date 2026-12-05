@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,8 @@ import httpx
 from .config import config
 
 REPO_API_URL = "https://api.github.com/repos/ItsMeMal/NolthiraAgent/commits/main"
+REPO_GIT_URL = "https://github.com/ItsMeMal/NolthiraAgent.git"
+GIT_FALLBACK_TIMEOUT_SECONDS = 15.0
 CACHE_FILE = config.NOLTHIRA_HOME / ".update_cache.json"
 CACHE_SCHEMA = 2
 CACHE_TTL_SECONDS = 300
@@ -93,6 +97,70 @@ def _write_update_cache(local_sha: str, remote_sha: str, message: str, now: floa
         pass
 
 
+def _describe_github_error(response: httpx.Response) -> str:
+    """Explain common GitHub API throttling/permission responses without leaking request data."""
+    status = int(response.status_code)
+    headers = response.headers
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        payload = {}
+    body_message = str(payload.get("message") or "").lower() if isinstance(payload, dict) else ""
+
+    if status == 403 and headers.get("X-RateLimit-Remaining") == "0":
+        reset_at = headers.get("X-RateLimit-Reset", "")
+        suffix = f" (reset epoch {reset_at})" if reset_at.isdigit() else ""
+        return "GitHub unauthenticated API rate limit exhausted" + suffix
+    if status == 403 and "secondary rate limit" in body_message:
+        return "GitHub secondary API rate limit reached"
+    if status == 429:
+        retry_after = headers.get("Retry-After", "")
+        suffix = f" (retry after {retry_after}s)" if retry_after.isdigit() else ""
+        return "GitHub API throttled the request" + suffix
+    if status == 403:
+        return "GitHub API denied the unauthenticated request (HTTP 403)"
+    return f"GitHub API returned HTTP {status}"
+
+
+async def _fetch_remote_sha_via_git() -> tuple[Optional[str], Optional[str]]:
+    """Read the public main branch SHA through Git's smart-HTTP protocol."""
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            "ls-remote",
+            REPO_GIT_URL,
+            "refs/heads/main",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(),
+            timeout=GIT_FALLBACK_TIMEOUT_SECONDS,
+        )
+        if process.returncode != 0:
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            return None, (detail[-300:] if detail else f"git exited with code {process.returncode}")
+
+        output = stdout.decode("utf-8", errors="replace")
+        for line in output.splitlines():
+            fields = line.strip().split()
+            if len(fields) == 2 and fields[1] == "refs/heads/main" and re.fullmatch(r"[0-9a-fA-F]{40,64}", fields[0]):
+                return fields[0].lower(), None
+        return None, "git ls-remote did not return refs/heads/main"
+    except asyncio.TimeoutError:
+        if process is not None and process.returncode is None:
+            process.kill()
+            try:
+                await process.communicate()
+            except Exception:
+                pass
+        return None, f"git ls-remote timed out after {int(GIT_FALLBACK_TIMEOUT_SECONDS)} seconds"
+    except (OSError, asyncio.SubprocessError) as exc:
+        return None, f"git ls-remote unavailable: {exc.__class__.__name__}"
+
+
 async def check_for_update(force: bool = False) -> Optional[Dict[str, Any]]:
     """Compare the local engine commit with GitHub main using full SHAs."""
     local_sha = get_local_commit()
@@ -108,6 +176,10 @@ async def check_for_update(force: bool = False) -> Optional[Dict[str, Any]]:
         if cache_hit:
             return cached_payload
 
+    api_error: Optional[str] = None
+    remote_sha: Optional[str] = None
+    message = "Latest commit on main"
+
     try:
         async with httpx.AsyncClient(
             timeout=GITHUB_TIMEOUT_SECONDS,
@@ -117,34 +189,45 @@ async def check_for_update(force: bool = False) -> Optional[Dict[str, Any]]:
             },
         ) as client:
             response = await client.get(REPO_API_URL)
-        if response.status_code != 200:
+
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                candidate = str(data.get("sha") or "")
+                if re.fullmatch(r"[0-9a-fA-F]{40,64}", candidate):
+                    remote_sha = candidate.lower()
+                    commit = data.get("commit") or {}
+                    raw_message = str(commit.get("message") or "New update available")
+                    message = raw_message.splitlines()[0]
+                else:
+                    api_error = "GitHub API response did not contain a valid commit SHA"
+            except (ValueError, TypeError, AttributeError):
+                api_error = "GitHub API returned invalid JSON"
+        else:
+            api_error = _describe_github_error(response)
+    except (httpx.HTTPError, OSError) as exc:
+        api_error = f"GitHub API request failed: {exc.__class__.__name__}"
+
+    # REST API 403/429 responses are commonly rate limits. Fall back to Git smart-HTTP,
+    # which does not consume the unauthenticated REST API quota.
+    if remote_sha is None:
+        git_sha, git_error = await _fetch_remote_sha_via_git()
+        if git_sha:
+            remote_sha = git_sha
+            message = "Latest commit on main (Git fallback)"
+        else:
+            detail = api_error or "GitHub API could not provide a commit SHA"
+            if git_error:
+                detail += f"; git fallback failed: {git_error}"
             return {
                 "update_available": False,
-                "check_error": f"GitHub returned HTTP {response.status_code}.",
+                "check_error": detail + ".",
             }
 
-        data = response.json()
-        remote_sha = str(data.get("sha") or "")
-        if len(remote_sha) < 40:
-            return {
-                "update_available": False,
-                "check_error": "GitHub response did not contain a valid commit SHA.",
-            }
-
-        commit = data.get("commit") or {}
-        raw_message = str(commit.get("message") or "New update available")
-        message = raw_message.splitlines()[0]
-        _write_update_cache(local_sha, remote_sha, message, now)
-
-        if remote_sha == local_sha:
-            return None
-        return _update_payload(local_sha, remote_sha, message)
-
-    except (httpx.HTTPError, ValueError, OSError) as exc:
-        return {
-            "update_available": False,
-            "check_error": f"Could not reach GitHub: {exc.__class__.__name__}.",
-        }
+    _write_update_cache(local_sha, remote_sha, message, now)
+    if remote_sha == local_sha:
+        return None
+    return _update_payload(local_sha, remote_sha, message)
 
 
 async def perform_update(console: Any) -> bool:

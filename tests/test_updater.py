@@ -12,6 +12,81 @@ from nolthira.ui import tui
 
 
 class UpdateCacheTests(unittest.TestCase):
+    async def test_rest_api_403_uses_git_ls_remote_fallback(self):
+        class ForbiddenResponse:
+            status_code = 403
+            headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000100"}
+
+            def json(self):
+                return {"message": "API rate limit exceeded"}
+
+        class ForbiddenClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url):
+                self.url = url
+                return ForbiddenResponse()
+
+        remote_sha = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "update-cache.json"
+            with patch.object(updater, "CACHE_FILE", cache), patch.object(
+                updater, "get_local_commit", return_value="a" * 40
+            ), patch.object(updater.httpx, "AsyncClient", return_value=ForbiddenClient()), patch.object(
+                updater, "_fetch_remote_sha_via_git", return_value=__import__("asyncio").sleep(0, result=(remote_sha, None))
+            ) as git_fallback:
+                result = await updater.check_for_update(force=True)
+
+            self.assertTrue(result["update_available"])
+            self.assertEqual(result["full_remote_sha"], remote_sha)
+            self.assertIn("Git fallback", result["message"])
+            git_fallback.assert_awaited_once()
+            self.assertTrue(cache.is_file())
+
+    async def test_rest_api_403_and_git_fallback_failure_reports_both_reasons(self):
+        class ForbiddenResponse:
+            status_code = 403
+            headers = {"X-RateLimit-Remaining": "0"}
+
+            def json(self):
+                return {"message": "API rate limit exceeded"}
+
+        class ForbiddenClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url):
+                return ForbiddenResponse()
+
+        async def fallback_failure():
+            return None, "git authentication failed"
+
+        with patch.object(updater, "get_local_commit", return_value="a" * 40), patch.object(
+            updater.httpx, "AsyncClient", return_value=ForbiddenClient()
+        ), patch.object(updater, "_fetch_remote_sha_via_git", side_effect=fallback_failure):
+            result = await updater.check_for_update(force=True)
+
+        self.assertFalse(result["update_available"])
+        self.assertIn("rate limit", result["check_error"].lower())
+        self.assertIn("git authentication failed", result["check_error"])
+
+    async def test_rate_limit_response_explains_403(self):
+        class Response:
+            status_code = 403
+            headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000100"}
+
+            def json(self):
+                return {"message": "API rate limit exceeded"}
+
+        self.assertIn("rate limit exhausted", updater._describe_github_error(Response()).lower())
+
     def test_cached_update_compares_full_commit_shas(self):
         local_sha = "a" * 40
         remote_sha = "b" * 40

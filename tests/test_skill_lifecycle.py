@@ -17,6 +17,32 @@ class SkillLifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_visual_ui_requests_match_product_specific_art_direction_skill(self):
+        self.external.mkdir(parents=True)
+        skill_file = self.external / "ui-art-direction" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True)
+        skill_file.write_text(
+            "---\n"
+            "name: ui-art-direction\n"
+            "description: Product-specific visual design and art direction for web, mobile, desktop, CLI/TUI, graphic design, typography, layout, and visual identity.\n"
+            "---\n\n"
+            "Derive visual direction from the actual product and verify the rendered result.\n",
+            encoding="utf-8",
+        )
+        matches = self.manager.match_skills("bikin desain UI mobile app yang unik dan tidak generik", top_k=5)
+        self.assertIn("ui-art-direction", [skill.name for skill in matches])
+
+    def test_backend_api_task_does_not_match_visual_art_direction_only(self):
+        self.external.mkdir(parents=True)
+        skill_file = self.external / "ui-art-direction" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True)
+        skill_file.write_text(
+            "---\nname: ui-art-direction\ndescription: Visual design, UI, UX, layout, typography, mobile, desktop, and graphic design.\n---\n\nDesign for the product.\n",
+            encoding="utf-8",
+        )
+        matches = self.manager.match_skills("debug API authentication and database transaction retries", top_k=5)
+        self.assertNotIn("ui-art-direction", [skill.name for skill in matches])
+
     def test_create_refuses_silent_overwrite_and_update_is_versioned_by_file_replacement(self):
         path = self.manager.save_skill(
             "api-debugging",
