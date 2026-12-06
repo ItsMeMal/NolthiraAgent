@@ -1,4 +1,5 @@
 import re
+import shlex
 from pathlib import Path
 from typing import Tuple, List, Optional
 from enum import Enum
@@ -83,8 +84,70 @@ class SecurityGuard:
     """Security guardrails, command risk assessment, path sandboxing, and prompt safety."""
 
     @staticmethod
-    def assess_command_risk(cmd: str) -> Tuple[RiskLevel, str]:
+    def _has_unsafe_recursive_delete(cmd: str, root_dir: Optional[Path]) -> bool:
+        """Reject recursive deletes outside the active workspace, or deletes of the workspace root."""
+        try:
+            lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        except ValueError:
+            # An unparseable command that appears to contain recursive rm is not safe to guess about.
+            return bool(re.search(r"\\brm\\s+.*(?:--recursive|-[a-zA-Z]*r)", cmd, re.IGNORECASE))
+
+        workspace = Path(root_dir or Path.cwd()).expanduser().resolve()
+        operators = {";", "&&", "||", "|", "&", "(", ")"}
+
+        for index, token in enumerate(tokens):
+            if token not in {"rm", "/bin/rm", "/usr/bin/rm"}:
+                continue
+
+            recursive = False
+            parsing_options = True
+            targets: List[str] = []
+            for argument in tokens[index + 1:]:
+                if argument in operators:
+                    break
+                if parsing_options and argument == "--":
+                    parsing_options = False
+                    continue
+                if parsing_options and argument.startswith("-") and argument != "-":
+                    option = argument[2:] if argument.startswith("--") else argument[1:]
+                    if option == "recursive" or (not argument.startswith("--") and "r" in option.lower()):
+                        recursive = True
+                    continue
+                targets.append(argument)
+
+            if not recursive:
+                continue
+
+            for target in targets:
+                # Shell expansion makes the final target unknowable at this layer.
+                if "$" in target or "`" in target:
+                    return True
+                candidate = Path(target).expanduser()
+                if not candidate.is_absolute():
+                    candidate = workspace / candidate
+                try:
+                    resolved = candidate.resolve()
+                    relative = resolved.relative_to(workspace)
+                except (OSError, ValueError):
+                    return True
+                # Removing "." / the workspace itself would destroy the whole project.
+                if not relative.parts:
+                    return True
+
+        return False
+
+    @staticmethod
+    def assess_command_risk(cmd: str, root_dir: Optional[Path] = None) -> Tuple[RiskLevel, str]:
         cmd_clean = cmd.strip()
+
+        if SecurityGuard._has_unsafe_recursive_delete(cmd_clean, root_dir):
+            return RiskLevel.DANGEROUS, (
+                "Recursive deletion targets a path outside the active workspace, "
+                "uses an unresolved shell variable, or targets the workspace root."
+            )
 
         for pattern in CRITICAL_PATTERNS:
             if re.search(pattern, cmd_clean, re.IGNORECASE):
@@ -98,25 +161,35 @@ class SecurityGuard:
 
     @staticmethod
     def is_path_safe(path: Path, root_dir: Path) -> bool:
-        """Validate that path does not escape into critical OS directories."""
+        """Allow paths inside the selected workspace, while blocking escapes and OS directories."""
         try:
-            resolved = path.resolve()
-            # Block system OS directories
+            resolved = Path(path).expanduser().resolve()
+            workspace = Path(root_dir).expanduser().resolve()
+
+            # Filesystem tools are workspace-scoped; do not let absolute paths escape the project.
+            try:
+                resolved.relative_to(workspace)
+            except ValueError:
+                return False
+
+            # /root is a valid workspace parent when Nolthira is run as root.
+            # Sensitive files such as /root/.ssh are still rejected by is_secret_path().
             forbidden_prefixes = [
-                "C:\\Windows", 
-                "C:\\Program Files", 
+                "C:\\Windows",
+                "C:\\Program Files",
                 "C:\\Program Files (x86)",
-                "/etc", 
-                "/bin", 
-                "/sbin", 
-                "/usr", 
-                "/sys", 
-                "/proc", 
+                "/etc",
+                "/bin",
+                "/sbin",
+                "/usr",
+                "/sys",
+                "/proc",
                 "/dev",
-                "/root"
             ]
-            for f in forbidden_prefixes:
-                if str(resolved).lower().startswith(f.lower()):
+            normalized = str(resolved).replace("\\\\", "/").replace("\\", "/").rstrip("/").casefold()
+            for prefix in forbidden_prefixes:
+                protected = prefix.replace("\\\\", "/").replace("\\", "/").rstrip("/").casefold()
+                if normalized == protected or normalized.startswith(protected + "/"):
                     return False
             return True
         except Exception:
