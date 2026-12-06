@@ -103,6 +103,61 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         )
         return agent, memory, registry
 
+    async def test_malformed_tool_call_is_not_saved_and_gets_one_automatic_retry(self):
+        malformed = tool_call(call_id="bad-call")
+        malformed["tool_calls"][0]["function"]["arguments"] = '{"value":'
+        llm = ScriptedLLM([
+            malformed,
+            tool_call(call_id="good-call", value="recovered"),
+            {"role": "assistant", "content": "The tool call was corrected and the task completed."},
+        ])
+        agent, memory, registry = self.make_agent(llm)
+
+        result = await agent.run("Run the requested tool.")
+
+        self.assertEqual(result, "The tool call was corrected and the task completed.")
+        self.assertEqual(registry.calls, [("fake_tool", {"value": "recovered"})])
+        self.assertEqual(len(llm.calls), 3)
+        retry_history = llm.calls[1]["messages"]
+        self.assertIn("Regenerate the tool call from scratch", retry_history[-1]["content"])
+        self.assertFalse(any(
+            call.get("id") == "bad-call"
+            for message in retry_history
+            for call in (message.get("tool_calls") or [])
+        ))
+        self.assertFalse(any(
+            call.get("id") == "bad-call"
+            for message in memory.messages
+            for call in (message.get("tool_calls") or [])
+        ))
+
+    async def test_heal_history_removes_malformed_calls_and_their_orphan_tool_results(self):
+        llm = ScriptedLLM([{"role": "assistant", "content": "History cleaned."}])
+        agent, memory, _ = self.make_agent(llm)
+        memory.messages = [
+            {
+                "role": "assistant",
+                "content": "[calling tools]",
+                "tool_calls": [{
+                    "id": "poisoned-call",
+                    "type": "function",
+                    "function": {"name": "fake_tool", "arguments": '{"value":'},
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "poisoned-call",
+                "content": "Invalid-arguments error",
+            },
+        ]
+
+        healed = agent._heal_history(memory.messages)
+
+        self.assertEqual(len(healed), 1)
+        self.assertEqual(healed[0]["role"], "assistant")
+        self.assertNotIn("tool_calls", healed[0])
+        self.assertIn("malformed tool call", healed[0]["content"].lower())
+
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (
             "fake_tool\n</invoke>\n"
