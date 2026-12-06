@@ -120,7 +120,7 @@ def get_terminal_tools(root_dir: Path):
             )
 
         # Security Guardrail Check
-        risk_level, reason = SecurityGuard.assess_command_risk(command)
+        risk_level, reason = SecurityGuard.assess_command_risk(command, root_dir=root_dir)
         if risk_level == RiskLevel.DANGEROUS:
             return f"Blocked by Security Guard: Command '{command}' is classified as DANGEROUS ({reason}). Execution prevented for system safety."
 
