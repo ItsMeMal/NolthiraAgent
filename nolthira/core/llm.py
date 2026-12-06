@@ -61,38 +61,117 @@ def _is_retryable_status(code: int) -> bool:
     return code in _RETRYABLE_STATUS_CODES or 520 <= code <= 530
 
 
+def normalize_tool_calls(tool_calls: Any) -> tuple[List[Dict[str, Any]], int]:
+    """Keep only tool calls with an ID, function name, and valid JSON-object arguments.
+
+    Returns (normalized_calls, rejected_count). Arguments are always serialized as
+    canonical JSON strings so a malformed model response cannot poison later history.
+    """
+    if tool_calls is None:
+        return [], 0
+    if not isinstance(tool_calls, list):
+        return [], 1
+
+    normalized: List[Dict[str, Any]] = []
+    rejected = 0
+
+    def reject_json_constant(value: str):
+        raise ValueError(f"Non-standard JSON constant: {value}")
+
+    for raw_call in tool_calls:
+        if not isinstance(raw_call, dict):
+            rejected += 1
+            continue
+
+        call_id = raw_call.get("id")
+        call_type = raw_call.get("type") or "function"
+        function = raw_call.get("function")
+        if (
+            not isinstance(call_id, str) or not call_id.strip()
+            or call_type != "function"
+            or not isinstance(function, dict)
+            or not isinstance(function.get("name"), str)
+            or not function.get("name", "").strip()
+        ):
+            rejected += 1
+            continue
+
+        raw_arguments = function.get("arguments", "{}")
+        try:
+            if raw_arguments is None or (isinstance(raw_arguments, str) and not raw_arguments.strip()):
+                arguments = {}
+            elif isinstance(raw_arguments, dict):
+                arguments = raw_arguments
+            elif isinstance(raw_arguments, str):
+                arguments = json.loads(raw_arguments, parse_constant=reject_json_constant)
+            else:
+                raise ValueError("Tool arguments must be a JSON string or object")
+
+            if not isinstance(arguments, dict):
+                raise ValueError("Tool arguments must decode to a JSON object")
+            encoded_arguments = json.dumps(
+                arguments,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            rejected += 1
+            continue
+
+        normalized_call = dict(raw_call)
+        normalized_call["id"] = call_id
+        normalized_call["type"] = "function"
+        normalized_function = dict(function)
+        normalized_function["arguments"] = encoded_arguments
+        normalized_call["function"] = normalized_function
+        normalized.append(normalized_call)
+
+    return normalized, rejected
+
+
 def sanitize_messages(messages: List[Dict[str, Any]], force_non_empty: bool = False) -> List[Dict[str, Any]]:
     """
-    Normalize message dicts so strict OpenAI-compatible routers never reject
-    missing/null/empty `content` fields (e.g., 'API Error (400): Content is required').
+    Normalize message content and remove malformed assistant tool calls before
+    sending history to strict OpenAI-compatible providers.
     """
     sanitized: List[Dict[str, Any]] = []
     for raw in messages:
+        if not isinstance(raw, dict):
+            continue
         msg = dict(raw)
         role = msg.get("role", "user")
         content = msg.get("content")
+        content_is_multimodal = isinstance(content, list)
 
         if content is None:
-            content_str = ""
-        elif isinstance(content, str):
-            content_str = content
-        elif isinstance(content, list):
-            # Multimodal content array — preserve as-is
-            sanitized.append(msg)
-            continue
+            content_value: Any = ""
+        elif isinstance(content, (str, list)):
+            content_value = content
         else:
-            content_str = str(content)
+            content_value = str(content)
+
+        rejected_tool_calls = 0
+        if role == "assistant" and "tool_calls" in msg:
+            valid_calls, rejected_tool_calls = normalize_tool_calls(msg.get("tool_calls"))
+            if valid_calls:
+                msg["tool_calls"] = valid_calls
+            else:
+                msg.pop("tool_calls", None)
 
         if role == "assistant" and msg.get("tool_calls"):
-            if not content_str.strip():
-                content_str = "[calling tools]"
+            if isinstance(content_value, str) and not content_value.strip():
+                content_value = "[calling tools]"
+        elif role == "assistant" and rejected_tool_calls:
+            if not isinstance(content_value, str) or not content_value.strip() or content_value.strip() == "[calling tools]":
+                content_value = "[A malformed tool call from an earlier response was omitted from conversation history.]"
         elif role == "tool":
-            if not content_str.strip():
-                content_str = "(empty tool output)"
-        elif force_non_empty and not content_str.strip():
-            content_str = " "
+            if not isinstance(content_value, str) or not content_value.strip():
+                content_value = "(empty tool output)"
+        elif force_non_empty and not content_is_multimodal and not str(content_value).strip():
+            content_value = " "
 
-        msg["content"] = content_str
+        msg["content"] = content_value
         sanitized.append(msg)
     return sanitized
 
