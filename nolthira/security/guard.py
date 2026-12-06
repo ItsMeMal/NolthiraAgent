@@ -11,7 +11,6 @@ class RiskLevel(Enum):
     DANGEROUS = "DANGEROUS"
 
 CRITICAL_PATTERNS = [
-    r"\brm\s+-[rf]{1,2}\s+[/~]",                   # rm -rf / or rm -rf ~
     r"\brmdir\s+/[sq]\s+[a-zA-Z]:\\",              # rmdir /s /q C:\
     r"\bdel\s+/[sfq]{1,3}\s+[a-zA-Z]:\\",          # del /s /f /q C:\
     r"\bformat\s+[a-zA-Z]:",                       # format C:
@@ -93,7 +92,7 @@ class SecurityGuard:
             tokens = list(lexer)
         except ValueError:
             # An unparseable command that appears to contain recursive rm is not safe to guess about.
-            return bool(re.search(r"\\brm\\s+.*(?:--recursive|-[a-zA-Z]*r)", cmd, re.IGNORECASE))
+            return bool(re.search(r"\brm\s+.*(?:--recursive|-[a-zA-Z]*r)", cmd, re.IGNORECASE))
 
         workspace = Path(root_dir or Path.cwd()).expanduser().resolve()
         operators = {";", "&&", "||", "|", "&", "(", ")"}
