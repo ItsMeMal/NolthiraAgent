@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable
 
-from .llm import LLMClient, sanitize_messages
+from .llm import LLMClient, normalize_tool_calls, sanitize_messages
 from .tool_protocol import parse_legacy_xml_tool_calls
 from .modes import get_mode, AgentMode
 from ..memory import SQLiteMemory
@@ -490,30 +490,45 @@ class NolthiraAgent:
         return system_prompt.strip()
 
     def _heal_history(self, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Repair poisoned history (dangling tool_calls or missing/null content) before sending to LLM."""
-        healed: List[Dict[str, Any]] = []
-        answered_ids = {
-            m.get("tool_call_id") for m in history if m.get("role") == "tool" and m.get("tool_call_id")
+        """Remove malformed tool calls/orphan results and repair valid dangling calls."""
+        clean_history = sanitize_messages(history)
+        referenced_ids = {
+            call.get("id")
+            for message in clean_history
+            if message.get("role") == "assistant"
+            for call in (message.get("tool_calls") or [])
+            if call.get("id")
         }
-        for msg in history:
-            healed.append(msg)
-            if msg.get("role") == "assistant" and msg.get("tool_calls"):
-                for tc in msg["tool_calls"]:
-                    tid = tc.get("id")
-                    if tid and tid not in answered_ids:
-                        repair_msg = {
+
+        # Tool results without a surviving assistant call are invalid OpenAI history.
+        healed = [
+            message for message in clean_history
+            if message.get("role") != "tool" or message.get("tool_call_id") in referenced_ids
+        ]
+        answered_ids = {
+            message.get("tool_call_id")
+            for message in healed
+            if message.get("role") == "tool" and message.get("tool_call_id")
+        }
+
+        for message in healed:
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                for call in message["tool_calls"]:
+                    tool_call_id = call.get("id")
+                    if tool_call_id and tool_call_id not in answered_ids:
+                        repair_message = {
                             "role": "tool",
-                            "tool_call_id": tid,
+                            "tool_call_id": tool_call_id,
                             "content": "[Recovered from aborted previous turn]",
                         }
-                        healed.append(repair_msg)
-                        answered_ids.add(tid)
+                        healed.append(repair_message)
+                        answered_ids.add(tool_call_id)
                         try:
                             self.memory.save_message(
                                 session_id=self.session_id,
                                 role="tool",
-                                content=repair_msg["content"],
-                                tool_call_id=tid,
+                                content=repair_message["content"],
+                                tool_call_id=tool_call_id,
                             )
                         except Exception:
                             pass
@@ -731,6 +746,7 @@ class NolthiraAgent:
         files_written = 0
         code_nudge_sent = False
         website_placeholder_nudges = 0
+        malformed_tool_call_retries = 0
         trunc_nudge_sent = False
         had_trunc_error = False
         can_write_files = any(s.get("function", {}).get("name") == "write_file" for s in tools_schema)
@@ -769,12 +785,53 @@ class NolthiraAgent:
                         response_msg["content"] = content
                         response_msg["tool_calls"] = tool_calls
 
-                # Ensure every tool_call has a stable ID before saving assistant turn
+                # Validate tool calls before saving them to prompt history or SQLite.
                 if tool_calls:
-                    for tc in tool_calls:
-                        if not tc.get("id"):
-                            tc["id"] = str(uuid.uuid4())
-                    pending_tc_ids = [tc["id"] for tc in tool_calls]
+                    if isinstance(tool_calls, list):
+                        for call in tool_calls:
+                            if isinstance(call, dict) and not call.get("id"):
+                                call["id"] = str(uuid.uuid4())
+                    valid_tool_calls, rejected_count = normalize_tool_calls(tool_calls)
+                    if rejected_count:
+                        malformed_tool_call_retries += 1
+                        visible_content = _strip_calling_tools_marker(content)
+                        repair_content = visible_content or (
+                            "The previous tool invocation was discarded because its arguments were not valid JSON."
+                        )
+                        safe_repair_message = {"role": "assistant", "content": repair_content}
+                        self.memory.save_message(
+                            session_id=self.session_id,
+                            role="assistant",
+                            content=repair_content,
+                        )
+                        messages.append(safe_repair_message)
+
+                        if malformed_tool_call_retries <= 1 and step + 1 < effective_max_steps:
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"Nolthira rejected {rejected_count} malformed tool call(s) before execution. "
+                                    "Regenerate the tool call from scratch. Every function.arguments value must be "
+                                    "one complete, valid JSON object: use double quotes for keys and strings, escape "
+                                    "embedded newlines/quotes, and do not include markdown, comments, or trailing commas. "
+                                    "Keep large file payloads compact and complete. Do not repeat the malformed raw JSON."
+                                ),
+                            })
+                            continue
+
+                        final_response_text = (
+                            "The model returned malformed tool-call JSON again. No rejected tool call was executed "
+                            "or saved. Try the request again; the conversation history has been kept free of the invalid call."
+                        )
+                        if self.on_thought and not self.on_token:
+                            self.on_thought(final_response_text)
+                        break
+
+                    tool_calls = valid_tool_calls
+                    response_msg = dict(response_msg)
+                    response_msg["tool_calls"] = tool_calls
+                    malformed_tool_call_retries = 0
+                    pending_tc_ids = [call["id"] for call in tool_calls]
 
                 safe_content = content if (content is not None and str(content).strip()) else (
                     "[calling tools]" if tool_calls else ""
