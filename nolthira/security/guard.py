@@ -1,3 +1,4 @@
+import os
 import re
 import shlex
 from pathlib import Path
@@ -86,7 +87,7 @@ class SecurityGuard:
     def _has_unsafe_recursive_delete(cmd: str, root_dir: Optional[Path]) -> bool:
         """Reject recursive deletes outside the active workspace, or deletes of the workspace root."""
         try:
-            lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()")
+            lexer = shlex.shlex(cmd, posix=(os.name != "nt"), punctuation_chars=";&|()")
             lexer.whitespace_split = True
             lexer.commenters = ""
             tokens = list(lexer)
@@ -124,6 +125,7 @@ class SecurityGuard:
                 # Shell expansion makes the final target unknowable at this layer.
                 if "$" in target or "`" in target:
                     return True
+                target = target.strip(chr(34) + chr(39))
                 candidate = Path(target).expanduser()
                 if not candidate.is_absolute():
                     candidate = workspace / candidate
