@@ -932,7 +932,7 @@ async def main_async():
                 if runtime.is_busy and cmd in (
                     "/models", "/model", "/provider", "/providers", "/connect",
                     "/resume", "/restore", "/setup", "/gateway", "/bot", "/mcp", "/servers", "/team", "/ai-team",
-                    "/new", "/clear", "/cls"
+                    "/new", "/clear", "/cls", "/compact"
                 ):
                     console.print("  [yellow]⚠ Agent is busy. Press Esc/Ctrl+C or type /stop before opening menus or resetting session.[/yellow]\n")
                     continue
@@ -1003,6 +1003,40 @@ async def main_async():
                             console.print("\n  [dim]/toolsets use <profile> · /toolsets enable|disable <toolset> · /toolsets platform <gateway> <profile> · /toolsets role <role> <profile>[/dim]\n")
                     except ToolsetConfigError as exc:
                         console.print(f"  [bold red]Toolset configuration error:[/bold red] {exc}\n")
+                    continue
+                elif cmd == "/compact":
+                    if len(text.split()) > 1:
+                        console.print("  [yellow]Usage: /compact[/yellow] — summarize older turns and keep the latest context.\\n")
+                    else:
+                        console.print("  [dim cyan]⠋ Compacting the active session context...[/dim cyan]")
+                        try:
+                            compact_result = await agent.compact_history()
+                            if compact_result["status"] == "compacted":
+                                console.print(
+                                    "  [bold #22c55e]✔ Session context compacted.[/bold #22c55e]"
+                                )
+                                console.print(
+                                    f"  [dim]Context: {compact_result['before_context_messages']} → "
+                                    f"{compact_result['after_context_messages']} messages · "
+                                    f"{compact_result['before_context_characters']:,} → "
+                                    f"{compact_result['after_context_characters']:,} characters[/dim]"
+                                )
+                                console.print(
+                                    f"  [dim]Raw SQLite history preserved ({compact_result['stored_messages']} messages).[/dim]\\n"
+                                )
+                            elif compact_result["status"] == "already_compacted":
+                                console.print(
+                                    f"  [dim]Session already has a saved compact summary. "
+                                    f"Current context: {compact_result['after_context_messages']} messages. "
+                                    f"Raw history is preserved.\\n[/dim]"
+                                )
+                            else:
+                                console.print(
+                                    "  [yellow]Not enough older conversation history to compact yet. "
+                                    "No session data was changed.[/yellow]\\n"
+                                )
+                        except Exception as exc:
+                            console.print(f"  [bold red]Compact failed:[/bold red] {exc}\\n")
                     continue
                 elif cmd in ("/tokens", "/usage"):
                     from .ui.tui import render_token_usage
