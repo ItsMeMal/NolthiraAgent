@@ -32,6 +32,7 @@ SLASH_COMMANDS = [
     ("/provider", "Select, add, edit, test, or remove provider profiles", "Provider"),
     ("/connect", "Alias for /provider", "Provider"),
     ("/tokens", "Show last request/session token usage and context remaining", "Utility"),
+    ("/compact", "Manually summarize older turns and keep recent session context", "Session"),
     ("/toolsets", "Inspect or switch tool policy profiles", "Tools"),
     ("/usage", "Alias for /tokens", "Utility"),
     ("/auth", "Manage account login (/auth logout)", "Provider"),
