@@ -559,67 +559,165 @@ class NolthiraAgent:
         msg_threshold: int = 24,
         char_threshold: int = 22000,
         keep_recent: int = 10,
+        force: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Auto-compact long session histories into a concise summary while preserving recent turns & raw DB."""
-        total_chars = sum(len(str(m.get("content") or "")) for m in history)
-        if len(history) <= msg_threshold and total_chars <= char_threshold:
-            return history
+        """Apply a saved session summary and compact older turns without deleting raw SQLite history."""
+        raw_history = list(history)
+        if not raw_history:
+            return raw_history
 
-        # Split at a safe 'user' message boundary so we never separate tool_calls from tool results
-        target_split = max(1, len(history) - keep_recent)
+        # A saved summary covers the first N raw SQLite messages. Re-apply it on every
+        # request so manual compaction remains effective even below auto-compact thresholds.
+        sess_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
+        saved_summary = str((sess_meta or {}).get("summary") or "").strip()
+        try:
+            saved_count = int((sess_meta or {}).get("summary_msg_count") or 0)
+        except (TypeError, ValueError):
+            saved_count = 0
+
+        previous_summary_count = 0
+        working_history = raw_history
+        if (
+            saved_summary
+            and 0 < saved_count < len(raw_history)
+            and raw_history[saved_count].get("role") == "user"
+        ):
+            previous_summary_count = saved_count
+            working_history = [{
+                "role": "user",
+                "content": f"[Compacted Earlier Session Context ({saved_count} messages)]:\n{saved_summary}",
+            }] + raw_history[saved_count:]
+
+        total_chars = sum(len(str(m.get("content") or "")) for m in working_history)
+        if not force and len(working_history) <= msg_threshold and total_chars <= char_threshold:
+            return working_history
+
+        # Split at a safe user-message boundary so tool calls and their results stay together.
+        keep_recent = max(1, min(int(keep_recent or 10), 50))
+        target_split = max(1, len(working_history) - keep_recent)
         split_idx = None
         for idx in range(target_split, -1, -1):
-            if history[idx].get("role") == "user":
+            if working_history[idx].get("role") == "user":
                 split_idx = idx
                 break
-        if not split_idx or split_idx < 4:
-            return history
+        if split_idx is None or split_idx < 4:
+            return working_history
 
-        older = history[:split_idx]
-        recent = history[split_idx:]
+        older = working_history[:split_idx]
+        recent = working_history[split_idx:]
+        # The first working-history item represents the already-compacted raw prefix.
+        raw_summary_count = (
+            previous_summary_count + split_idx - 1
+            if previous_summary_count
+            else split_idx
+        )
+        if raw_summary_count <= previous_summary_count:
+            return working_history
+
+        transcript_lines: List[str] = []
+        for message in older:
+            role = message.get("role", "user")
+            content = str(message.get("content") or "").strip()
+            if role in ("user", "assistant") and content and content != "[calling tools]":
+                transcript_lines.append(f"{role.upper()}: {content[:350]}")
+        compact_input = "\n".join(transcript_lines[-40:])[:12000]
+
         summary_text = ""
-
-        # Reuse cached checkpoint summary if no new older messages crossed boundary
-        sess_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
-        if sess_meta and sess_meta.get("summary") and int(sess_meta.get("summary_msg_count") or 0) == len(older):
-            summary_text = str(sess_meta["summary"])
+        try:
+            resp = await self._call_llm(
+                messages=sanitize_messages([
+                    {
+                        "role": "system",
+                        "content": (
+                            "Summarize the earlier conversation in concise bullet points (maximum 200 words). "
+                            "Preserve user goals, explicit decisions and constraints, important file paths, "
+                            "completed work, verified results, unresolved errors, and pending tasks. "
+                            "Do not invent facts or claim unverified work is complete."
+                        ),
+                    },
+                    {"role": "user", "content": compact_input or "Earlier tool/conversation turns."},
+                ]),
+                tools=None,
+                on_token=None,
+            )
+            summary_text = (resp.get("content") or "").strip()
+        except Exception:
+            summary_text = ""
 
         if not summary_text:
-            transcript_lines: List[str] = []
-            for m in older:
-                r = m.get("role", "user")
-                c = str(m.get("content") or "").strip()
-                if r in ("user", "assistant") and c and c != "[calling tools]":
-                    transcript_lines.append(f"{r.upper()}: {c[:350]}")
-            compact_input = "\n".join(transcript_lines[-40:])[:12000]
-            try:
-                resp = await self._call_llm(
-                    messages=sanitize_messages([
-                        {"role": "system", "content": "Summarize key user goals, decisions, files created/modified, and pending context from this conversation in concise bullet points (<=200 words)."},
-                        {"role": "user", "content": compact_input or "Earlier tool/conversation turns."},
-                    ]),
-                    tools=None,
-                    on_token=None,
-                )
-                summary_text = (resp.get("content") or "").strip()
-            except Exception:
-                summary_text = ""
-
+            # Deterministic fallback keeps the session usable when the summarization model is unavailable.
+            summary_text = "\n".join(transcript_lines[-8:])[:1200]
             if not summary_text:
-                # Deterministic fallback summary if offline
-                summary_text = "\n".join(transcript_lines[-8:])[:1200] or f"Earlier conversation ({len(older)} messages)."
+                summary_text = f"Earlier conversation ({len(older)} messages)."
 
-            if hasattr(self.memory, "set_session_summary"):
-                try:
-                    self.memory.set_session_summary(self.session_id, summary_text, len(older))
-                except Exception:
-                    pass
+        if hasattr(self.memory, "set_session_summary"):
+            try:
+                self.memory.set_session_summary(self.session_id, summary_text, raw_summary_count)
+            except Exception:
+                pass
 
         compacted_msg = {
             "role": "user",
-            "content": f"[Compacted Earlier Session Context ({len(older)} messages)]:\n{summary_text}",
+            "content": f"[Compacted Earlier Session Context ({raw_summary_count} messages)]:\n{summary_text}",
         }
         return [compacted_msg] + recent
+
+    async def compact_history(self, keep_recent: int = 10) -> Dict[str, Any]:
+        """Manually compact the active session and persist its summary boundary for future turns."""
+        raw_history = self._heal_history(self.memory.get_session_history(self.session_id))
+        before_chars = sum(len(str(item.get("content") or "")) for item in raw_history)
+
+        previous_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
+        try:
+            previous_count = int((previous_meta or {}).get("summary_msg_count") or 0)
+        except (TypeError, ValueError):
+            previous_count = 0
+        previous_summary = str((previous_meta or {}).get("summary") or "").strip()
+        previous_is_applied = bool(
+            previous_summary
+            and 0 < previous_count < len(raw_history)
+            and raw_history[previous_count].get("role") == "user"
+        )
+        before_context = (
+            [None] + raw_history[previous_count:]
+            if previous_is_applied
+            else raw_history
+        )
+        before_context_chars = sum(
+            len(str(item.get("content") or "")) for item in before_context
+        )
+
+        compacted_history = await self._compact_history(
+            raw_history,
+            keep_recent=keep_recent,
+            force=True,
+        )
+        after_chars = sum(
+            len(str(item.get("content") or "")) for item in compacted_history
+        )
+        latest_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
+        try:
+            latest_count = int((latest_meta or {}).get("summary_msg_count") or 0)
+        except (TypeError, ValueError):
+            latest_count = 0
+
+        if latest_count > previous_count:
+            status = "compacted"
+        elif latest_count > 0:
+            status = "already_compacted"
+        else:
+            status = "insufficient_history"
+
+        return {
+            "status": status,
+            "stored_messages": len(raw_history),
+            "before_context_messages": len(before_context),
+            "after_context_messages": len(compacted_history),
+            "compacted_messages": max(0, len(before_context) - len(compacted_history)),
+            "before_context_characters": before_context_chars,
+            "after_context_characters": after_chars,
+            "summary_msg_count": latest_count,
+        }
 
     async def run(self, user_prompt: str) -> str:
         """Run the autonomous ReAct cycle for the given user prompt."""
@@ -628,12 +726,9 @@ class NolthiraAgent:
         if mode_spec.max_steps_cap is not None:
             effective_max_steps = min(effective_max_steps, mode_spec.max_steps_cap)
 
-        # 1. Load & heal existing session history, then auto-compact if oversized
+        # 1. Load & heal history, re-apply any persisted compact summary, then auto-compact if oversized.
         history = self._heal_history(self.memory.get_session_history(self.session_id))
-        if hasattr(self.memory, "set_session_summary") and (
-            len(history) > 24 or sum(len(str(m.get("content") or "")) for m in history) > 22000
-        ):
-            history = await self._compact_history(history)
+        history = await self._compact_history(history)
         
         # 2. Capture explicit user corrections as reviewable observations, never active memory.
         if self.enable_learning_capture and hasattr(self.memory, "record_learning_observation") and _looks_like_user_correction(user_prompt):
