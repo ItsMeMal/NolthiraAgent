@@ -171,7 +171,7 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_compact_persists_summary_and_reuses_it_on_next_turn(self):
         llm = ScriptedLLM([
-            {"role": "assistant", "content": "- User is building a website.\\n- The project uses a custom stack."},
+            {"role": "assistant", "content": "- User is building a website.\n- The project uses a custom stack."},
             {"role": "assistant", "content": "The previous context was restored and the follow-up is complete."},
         ])
         agent, memory, _ = self.make_agent(llm)
