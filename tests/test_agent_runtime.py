@@ -216,6 +216,11 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(memory.get_session(agent.session_id)["summary_msg_count"], 0)
         self.assertEqual(len(llm.calls), 0)
 
+        memory.messages = [{"role": "user", "content": "Only one message exists."}]
+        single_message_result = await agent.compact_history()
+        self.assertEqual(single_message_result["status"], "insufficient_history")
+        self.assertEqual(len(llm.calls), 0)
+
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (
             "fake_tool\n</invoke>\n"
