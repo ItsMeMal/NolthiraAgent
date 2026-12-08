@@ -10,10 +10,20 @@ from nolthira.core.agent import NolthiraAgent
 class FakeMemory:
     def __init__(self):
         self.messages = []
+        self.sessions = {}
 
     def create_session(self, session_id, title=""):
         self.session_id = session_id
+        self.sessions.setdefault(session_id, {"summary": None, "summary_msg_count": 0})
         return session_id
+
+    def get_session(self, session_id):
+        return dict(self.sessions.get(session_id, {"summary": None, "summary_msg_count": 0}))
+
+    def set_session_summary(self, session_id, summary, msg_count):
+        self.sessions.setdefault(session_id, {})
+        self.sessions[session_id]["summary"] = summary
+        self.sessions[session_id]["summary_msg_count"] = int(msg_count)
 
     def get_session_history(self, session_id):
         return list(self.messages)
@@ -157,6 +167,54 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(healed[0]["role"], "assistant")
         self.assertNotIn("tool_calls", healed[0])
         self.assertIn("malformed tool call", healed[0]["content"].lower())
+
+
+    async def test_manual_compact_persists_summary_and_reuses_it_on_next_turn(self):
+        llm = ScriptedLLM([
+            {"role": "assistant", "content": "- User is building a website.\\n- The project uses a custom stack."},
+            {"role": "assistant", "content": "The previous context was restored and the follow-up is complete."},
+        ])
+        agent, memory, _ = self.make_agent(llm)
+        for index in range(8):
+            memory.messages.append({"role": "user", "content": f"Earlier user request {index}"})
+            memory.messages.append({"role": "assistant", "content": f"Earlier assistant result {index}"})
+        original_message_count = len(memory.messages)
+
+        result = await agent.compact_history()
+
+        self.assertEqual(result["status"], "compacted")
+        self.assertLess(result["after_context_messages"], result["before_context_messages"])
+        self.assertEqual(len(memory.messages), original_message_count)
+        session = memory.get_session(agent.session_id)
+        self.assertGreater(session["summary_msg_count"], 0)
+        self.assertIn("building a website", session["summary"])
+
+        reply = await agent.run("Continue with the next task.")
+
+        self.assertEqual(reply, "The previous context was restored and the follow-up is complete.")
+        next_request_messages = llm.calls[1]["messages"]
+        self.assertTrue(any(
+            "Compacted Earlier Session Context" in str(message.get("content") or "")
+            for message in next_request_messages
+        ))
+        self.assertFalse(any(
+            "Earlier user request 0" in str(message.get("content") or "")
+            for message in next_request_messages
+        ))
+
+    async def test_manual_compact_reports_insufficient_history_without_changing_session(self):
+        llm = ScriptedLLM([])
+        agent, memory, _ = self.make_agent(llm)
+        memory.messages = [
+            {"role": "user", "content": "A short question."},
+            {"role": "assistant", "content": "A short answer."},
+        ]
+
+        result = await agent.compact_history()
+
+        self.assertEqual(result["status"], "insufficient_history")
+        self.assertEqual(memory.get_session(agent.session_id)["summary_msg_count"], 0)
+        self.assertEqual(len(llm.calls), 0)
 
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (
