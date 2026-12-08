@@ -739,8 +739,16 @@ class NolthiraAgent:
                 # The initial pass only restores a saved summary. Auto compaction waits until
                 # the system prompt and active tool schemas are included in the estimate.
                 return working_history
-            request_tokens = estimate_context_tokens(working_history) + max(0, int(overhead_tokens or 0))
-            if request_tokens < int(context_window * trigger_ratio):
+            history_tokens = estimate_context_tokens(working_history)
+            request_tokens = history_tokens + max(0, int(overhead_tokens or 0))
+            # Never spend an extra LLM call summarizing a tiny conversation just because
+            # the static system prompt/tool schema is large. The history itself must be
+            # substantial before compaction can materially reduce the next request.
+            minimum_history_tokens = max(256, int(context_window * 0.15))
+            if (
+                history_tokens < minimum_history_tokens
+                or request_tokens < int(context_window * trigger_ratio)
+            ):
                 return working_history
 
         split_idx = None

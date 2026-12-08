@@ -287,7 +287,7 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
             for message in final_request
         ))
         self.assertLess(
-            sum(len(str(message.get("content") or "")) for message in final_request),
+            sum(len(str(message.get("content") or "")) for message in final_request[1:]),
             9000,
         )
 
