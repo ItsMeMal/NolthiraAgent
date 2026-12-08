@@ -594,7 +594,7 @@ class NolthiraAgent:
 
         # Split at a safe user-message boundary so tool calls and their results stay together.
         keep_recent = max(1, min(int(keep_recent or 10), 50))
-        target_split = max(1, len(working_history) - keep_recent)
+        target_split = max(0, len(working_history) - keep_recent)
         split_idx = None
         for idx in range(target_split, -1, -1):
             if working_history[idx].get("role") == "user":
