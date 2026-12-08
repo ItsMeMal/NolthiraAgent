@@ -679,7 +679,10 @@ class NolthiraAgent:
             and raw_history[previous_count].get("role") == "user"
         )
         before_context = (
-            [None] + raw_history[previous_count:]
+            [{
+                "role": "user",
+                "content": f"[Compacted Earlier Session Context ({previous_count} messages)]:\\n{previous_summary}",
+            }] + raw_history[previous_count:]
             if previous_is_applied
             else raw_history
         )
