@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable
 
-from .llm import LLMClient, normalize_tool_calls, sanitize_messages
+from .llm import LLMClient, estimate_context_tokens, normalize_tool_calls, sanitize_messages
 from .tool_protocol import parse_legacy_xml_tool_calls
 from .modes import get_mode, AgentMode
 from ..memory import SQLiteMemory
@@ -267,6 +267,94 @@ def _classify_command_result(result: Any, requested_timeout: Any) -> Dict[str, A
     else:
         kind = "unknown"
     return {"kind": kind, "timeout": timeout_value}
+
+
+def _is_safe_compaction_boundary(history: List[Dict[str, Any]], index: int) -> bool:
+    """A split may never separate an assistant tool call from its matching tool results."""
+    if index <= 0 or index > len(history):
+        return False
+    if index < len(history) and history[index].get("role") == "tool":
+        return False
+    pending_ids = set()
+    for message in history[:index]:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("id"):
+                    pending_ids.add(str(call["id"]))
+        elif message.get("role") == "tool":
+            call_id = message.get("tool_call_id")
+            if call_id:
+                pending_ids.discard(str(call_id))
+    return not pending_ids
+
+
+def _clip_compaction_text(value: Any, limit: int = 2200) -> str:
+    """Keep diagnostic beginnings and endings while marking any omitted tool payload."""
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
+            elif isinstance(item, dict):
+                parts.append(f"[multimodal content: {item.get('type', 'unknown')}]")
+        text = "\n".join(parts)
+    elif isinstance(value, (dict, tuple)):
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    else:
+        text = str(value or "")
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.72)
+    tail = max(0, limit - head)
+    omitted = len(text) - head - tail
+    return text[:head] + f"\n[... {omitted:,} characters omitted ...]\n" + (text[-tail:] if tail else "")
+
+
+def _format_compaction_history(history: List[Dict[str, Any]], max_chars: int) -> str:
+    """Serialize every conversation role, tool call, and tool result for the summarizer."""
+    blocks = []
+    per_message_limit = max(700, min(2200, max_chars // max(3, len(history))))
+    for index, message in enumerate(history, 1):
+        role = str(message.get("role") or "unknown").upper()
+        content = _clip_compaction_text(message.get("content"), per_message_limit).strip()
+        block = f"[{index}] {role}"
+        if message.get("tool_call_id"):
+            block += f" RESULT_FOR={message.get('tool_call_id')}"
+        if content and content != "[calling tools]":
+            block += f"\n{content}"
+        calls = message.get("tool_calls") or []
+        if calls:
+            call_lines = []
+            for call in calls:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(function.get("name") or "unknown_tool")
+                arguments = function.get("arguments", {})
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except (TypeError, ValueError):
+                        pass
+                args_text = _clip_compaction_text(arguments, 1500)
+                call_lines.append(f"- {name} (call_id={call.get('id', 'unknown')}): {args_text}")
+            if call_lines:
+                block += "\nTOOL CALLS:\n" + "\n".join(call_lines)
+        if role == "TOOL":
+            block = block.replace("[", "[TOOL RESULT ", 1)
+        blocks.append(block)
+
+    transcript = "\n\n".join(blocks)
+    if len(transcript) <= max_chars:
+        return transcript
+    prefix_size = max(700, int(max_chars * 0.24))
+    suffix_size = max(700, max_chars - prefix_size - 180)
+    omitted = max(0, len(transcript) - prefix_size - suffix_size)
+    return (
+        transcript[:prefix_size]
+        + f"\n\n[... {omitted:,} characters of intermediate history omitted; first and latest records retained ...]\n\n"
+        + transcript[-suffix_size:]
+    )
 
 
 class NolthiraAgent:
@@ -553,6 +641,59 @@ class NolthiraAgent:
             pass
         return await self.llm.chat_completion(**kwargs)
 
+    def _auto_compaction_window(self) -> tuple[int, bool]:
+        """Return (effective token window, exact_metadata); unknown routers use a safe fallback."""
+        try:
+            explicit = int(getattr(self.llm, "context_window", 0) or 0)
+        except (TypeError, ValueError):
+            explicit = 0
+        if explicit > 0:
+            return explicit, True
+
+        override = str(os.getenv("NOLTHIRA_CONTEXT_WINDOW", "") or "").strip().lower().replace(",", "")
+        if override:
+            match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([km])?", override)
+            if match:
+                multiplier = {"k": 1_000, "m": 1_000_000}.get(match.group(2), 1)
+                configured = int(float(match.group(1)) * multiplier)
+                if configured >= 2048:
+                    return configured, True
+        # Unknown routers get a conservative fallback; it is not presented as provider metadata.
+        return 8192, False
+
+    def _append_runtime_message(self, messages: List[Dict[str, Any]], content: str) -> None:
+        """Persist runtime steering/nudges so mid-turn compaction and restart recovery stay aligned."""
+        clean = str(content or "")
+        self.memory.save_message(session_id=self.session_id, role="user", content=clean)
+        messages.append({"role": "user", "content": clean})
+
+    async def _auto_compact_request(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Rebuild prompt history from SQLite and compact before every model request."""
+        if not messages:
+            return messages
+        try:
+            window, exact_window = self._auto_compaction_window()
+            overhead_tokens = estimate_context_tokens([messages[0]], tools)
+            raw_history = self._heal_history(
+                self.memory.get_session_history(self.session_id)
+            )
+            compacted = await self._compact_history(
+                raw_history,
+                context_window=window,
+                overhead_tokens=overhead_tokens,
+                trigger_ratio=0.72 if exact_window else 0.40,
+                target_ratio=0.55 if exact_window else 0.30,
+            )
+            messages[:] = [messages[0]] + compacted
+        except Exception:
+            # A protective feature must not discard live context or stop the agent on failure.
+            return messages
+        return messages
+
     async def _compact_history(
         self,
         history: List[Dict[str, Any]],
@@ -560,14 +701,16 @@ class NolthiraAgent:
         char_threshold: int = 22000,
         keep_recent: int = 10,
         force: bool = False,
+        context_window: int = 0,
+        overhead_tokens: int = 0,
+        trigger_ratio: float = 0.72,
+        target_ratio: float = 0.55,
     ) -> List[Dict[str, Any]]:
-        """Apply a saved session summary and compact older turns without deleting raw SQLite history."""
+        """Persist a structured summary of old turns when the full request nears its model limit."""
         raw_history = list(history)
         if not raw_history:
             return raw_history
 
-        # A saved summary covers the first N raw SQLite messages. Re-apply it on every
-        # request so manual compaction remains effective even below auto-compact thresholds.
         sess_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
         saved_summary = str((sess_meta or {}).get("summary") or "").strip()
         try:
@@ -577,35 +720,57 @@ class NolthiraAgent:
 
         previous_summary_count = 0
         working_history = raw_history
-        if (
-            saved_summary
-            and 0 < saved_count < len(raw_history)
-            and raw_history[saved_count].get("role") == "user"
-        ):
-            previous_summary_count = saved_count
-            working_history = [{
-                "role": "user",
-                "content": f"[Compacted Earlier Session Context ({saved_count} messages)]:\n{saved_summary}",
-            }] + raw_history[saved_count:]
+        if saved_summary and 0 < saved_count <= len(raw_history):
+            if saved_count == len(raw_history):
+                previous_summary_count = saved_count
+                working_history = [{
+                    "role": "user",
+                    "content": f"[Compacted Earlier Session Context ({saved_count} messages)]:\n{saved_summary}",
+                }]
+            elif _is_safe_compaction_boundary(raw_history, saved_count):
+                previous_summary_count = saved_count
+                working_history = [{
+                    "role": "user",
+                    "content": f"[Compacted Earlier Session Context ({saved_count} messages)]:\n{saved_summary}",
+                }] + raw_history[saved_count:]
 
-        total_chars = sum(len(str(m.get("content") or "")) for m in working_history)
-        if not force and len(working_history) <= msg_threshold and total_chars <= char_threshold:
-            return working_history
+        if not force:
+            if context_window <= 0:
+                # The initial pass only restores a saved summary. Auto compaction waits until
+                # the system prompt and active tool schemas are included in the estimate.
+                return working_history
+            request_tokens = estimate_context_tokens(working_history) + max(0, int(overhead_tokens or 0))
+            if request_tokens < int(context_window * trigger_ratio):
+                return working_history
 
-        # Split at a safe user-message boundary so tool calls and their results stay together.
-        keep_recent = max(1, min(int(keep_recent or 10), 50))
-        target_split = max(0, len(working_history) - keep_recent)
         split_idx = None
-        for idx in range(target_split, -1, -1):
-            if working_history[idx].get("role") == "user":
-                split_idx = idx
-                break
-        if split_idx is None or split_idx < 4:
+        if force:
+            keep_recent = max(1, min(int(keep_recent or 10), 50))
+            target_split = max(0, len(working_history) - keep_recent)
+            for candidate in range(target_split, 3, -1):
+                if _is_safe_compaction_boundary(working_history, candidate):
+                    split_idx = candidate
+                    break
+        else:
+            # Keep the largest recent suffix that fits. This also handles a single long
+            # tool-using turn; compaction is no longer limited to old user-turn boundaries.
+            summary_reserve = max(350, min(1200, int(context_window * 0.06)))
+            target_history_tokens = max(
+                256,
+                int(context_window * target_ratio) - max(0, int(overhead_tokens or 0)) - summary_reserve,
+            )
+            for candidate in range(2, len(working_history) + 1):
+                if not _is_safe_compaction_boundary(working_history, candidate):
+                    continue
+                if estimate_context_tokens(working_history[candidate:]) <= target_history_tokens:
+                    split_idx = candidate
+                    break
+
+        if split_idx is None or split_idx < 2:
             return working_history
 
         older = working_history[:split_idx]
         recent = working_history[split_idx:]
-        # The first working-history item represents the already-compacted raw prefix.
         raw_summary_count = (
             previous_summary_count + split_idx - 1
             if previous_summary_count
@@ -614,13 +779,15 @@ class NolthiraAgent:
         if raw_summary_count <= previous_summary_count:
             return working_history
 
-        transcript_lines: List[str] = []
-        for message in older:
-            role = message.get("role", "user")
-            content = str(message.get("content") or "").strip()
-            if role in ("user", "assistant") and content and content != "[calling tools]":
-                transcript_lines.append(f"{role.upper()}: {content[:350]}")
-        compact_input = "\n".join(transcript_lines[-40:])[:12000]
+        summary_budget_tokens = (
+            max(700, min(10000, int(context_window * 0.22)))
+            if context_window > 0
+            else 3000
+        )
+        transcript = _format_compaction_history(
+            older,
+            max_chars=max(2400, min(30000, summary_budget_tokens * 3)),
+        )
 
         summary_text = ""
         try:
@@ -629,13 +796,20 @@ class NolthiraAgent:
                     {
                         "role": "system",
                         "content": (
-                            "Summarize the earlier conversation in concise bullet points (maximum 200 words). "
-                            "Preserve user goals, explicit decisions and constraints, important file paths, "
-                            "completed work, verified results, unresolved errors, and pending tasks. "
-                            "Do not invent facts or claim unverified work is complete."
+                            "You are compressing an autonomous coding agent's execution history so work can "
+                            "continue with a smaller context. Produce an information-dense Markdown summary "
+                            "of no more than 450 words. Preserve: the user's exact goal and constraints; "
+                            "decisions and rejected approaches; workspace/project identity; exact file paths "
+                            "and what changed in them; tool names, important command arguments, outputs, "
+                            "verification results, and error diagnostics; current implementation state; "
+                            "important IDs, URLs, versions, and configuration keys; and the precise remaining "
+                            "tasks or blockers. Keep evidence separate from assumptions. Preserve actionable "
+                            "technical details instead of generic narrative. Do not invent success or discard "
+                            "an unresolved error. Tool calls and their matching tool results in this transcript "
+                            "belong to the same operation."
                         ),
                     },
-                    {"role": "user", "content": compact_input or "Earlier tool/conversation turns."},
+                    {"role": "user", "content": transcript or "Earlier agent execution history."},
                 ]),
                 tools=None,
                 on_token=None,
@@ -645,16 +819,20 @@ class NolthiraAgent:
             summary_text = ""
 
         if not summary_text:
-            # Deterministic fallback keeps the session usable when the summarization model is unavailable.
-            summary_text = "\n".join(transcript_lines[-8:])[:1200]
+            if len(transcript) > 5200:
+                summary_text = transcript[:1200] + "\n[Intermediate history omitted]\n" + transcript[-3900:]
+            else:
+                summary_text = transcript
             if not summary_text:
-                summary_text = f"Earlier conversation ({len(older)} messages)."
+                summary_text = f"Earlier agent execution history ({len(older)} messages)."
 
-        if hasattr(self.memory, "set_session_summary"):
-            try:
-                self.memory.set_session_summary(self.session_id, summary_text, raw_summary_count)
-            except Exception:
-                pass
+        summary_text = summary_text[:9000].strip()
+        if not summary_text or not hasattr(self.memory, "set_session_summary"):
+            return working_history
+        try:
+            self.memory.set_session_summary(self.session_id, summary_text, raw_summary_count)
+        except Exception:
+            return working_history
 
         compacted_msg = {
             "role": "user",
@@ -674,8 +852,11 @@ class NolthiraAgent:
         previous_summary = str((previous_meta or {}).get("summary") or "").strip()
         previous_is_applied = bool(
             previous_summary
-            and 0 < previous_count < len(raw_history)
-            and raw_history[previous_count].get("role") == "user"
+            and 0 < previous_count <= len(raw_history)
+            and (
+                previous_count == len(raw_history)
+                or _is_safe_compaction_boundary(raw_history, previous_count)
+            )
         )
         before_context = (
             [{
@@ -858,6 +1039,10 @@ class NolthiraAgent:
         try:
             for step in range(effective_max_steps):
                 try:
+                    messages = await self._auto_compact_request(
+                        messages,
+                        tools_schema if tools_schema else None,
+                    )
                     response_msg = await self._call_llm(
                         messages=messages,
                         tools=tools_schema if tools_schema else None,
@@ -904,16 +1089,16 @@ class NolthiraAgent:
                         messages.append(safe_repair_message)
 
                         if malformed_tool_call_retries <= 1 and step + 1 < effective_max_steps:
-                            messages.append({
-                                "role": "user",
-                                "content": (
+                            self._append_runtime_message(
+                                messages,
+                                (
                                     f"Nolthira rejected {rejected_count} malformed tool call(s) before execution. "
                                     "Regenerate the tool call from scratch. Every function.arguments value must be "
                                     "one complete, valid JSON object: use double quotes for keys and strings, escape "
                                     "embedded newlines/quotes, and do not include markdown, comments, or trailing commas. "
                                     "Keep large file payloads compact and complete. Do not repeat the malformed raw JSON."
                                 ),
-                            })
+                            )
                             continue
 
                         final_response_text = (
@@ -962,9 +1147,9 @@ class NolthiraAgent:
                         if website_placeholder_nudges < 2 and step + 1 < effective_max_steps:
                             website_placeholder_nudges += 1
                             final_response_text = ""
-                            messages.append({
-                                "role": "user",
-                                "content": (
+                            self._append_runtime_message(
+                                messages,
+                                (
                                     "Frontend completion check failed. The requested website is NOT finished. "
                                     "Detected issue(s):\n" + issue_text + "\n"
                                     "Inspect the existing Next.js app and its route, then implement the actual requested "
@@ -972,7 +1157,7 @@ class NolthiraAgent:
                                     "leave the default starter text. After editing, inspect the route and run the available "
                                     "build check. Continue using tools; do not send a completion message yet."
                                 ),
-                            })
+                            )
                             continue
                         final_response_text = (
                             "Website implementation is incomplete. The automatic frontend check still detects:\n"
@@ -989,10 +1174,10 @@ class NolthiraAgent:
                     if can_write_files and had_trunc_error and not trunc_nudge_sent:
                         trunc_nudge_sent = True
                         had_trunc_error = False
-                        messages.append({
-                            "role": "user",
-                            "content": "Recover from the truncated tool call with a smaller, valid operation. Every write_file call must contain one complete, syntactically valid file. If the implementation is too large, split it at real module or file boundaries and write each complete file separately. Never assemble source files, schemas, manifests, or configuration by appending partial chunks; use append_file only for genuinely append-only data.",
-                        })
+                        self._append_runtime_message(
+                            messages,
+                            "Recover from the truncated tool call with a smaller, valid operation. Every write_file call must contain one complete, syntactically valid file. If the implementation is too large, split it at real module or file boundaries and write each complete file separately. Never assemble source files, schemas, manifests, or configuration by appending partial chunks; use append_file only for genuinely append-only data.",
+                        )
                         continue
                     if (
                         can_write_files
@@ -1003,10 +1188,10 @@ class NolthiraAgent:
                         and len(content) >= 220
                     ):
                         code_nudge_sent = True
-                        messages.append({
-                            "role": "user",
-                            "content": "You wrote code blocks in chat instead of saving files. Now call `write_file` to write the actual project files directly into the workspace.",
-                        })
+                        self._append_runtime_message(
+                            messages,
+                            "You wrote code blocks in chat instead of saving files. Now call `write_file` to write the actual project files directly into the workspace.",
+                        )
                         continue
                     if self._inject_pending_steers(messages) > 0:
                         empty_response_retries = 0
@@ -1014,15 +1199,15 @@ class NolthiraAgent:
                     if not clean_visible_content:
                         empty_response_retries += 1
                         if empty_response_retries <= 1 and step + 1 < effective_max_steps:
-                            messages.append({
-                                "role": "user",
-                                "content": (
+                            self._append_runtime_message(
+                                messages,
+                                (
                                     "Your previous assistant turn returned no final text and no tool calls. "
                                     "Continue the existing task from the conversation and completed tool results. "
                                     "Do not repeat successful operations. If the task is complete, provide a concise "
                                     "final summary; otherwise continue with the next required action."
                                 ),
-                            })
+                            )
                             continue
                     break
 

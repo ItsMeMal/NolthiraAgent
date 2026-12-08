@@ -789,9 +789,10 @@ class ProviderManager:
         api_key: str = "",
         token_provider: Optional[Any] = None,
     ) -> int:
-        """Fetch context metadata for the exact active model without running health probes."""
+        """Resolve context size from exact live metadata or an exact curated model match."""
         target_base = str(api_base or "").rstrip("/")
-        if not target_base or not model_id:
+        target_model = str(model_id or "").strip()
+        if not target_base or not target_model:
             return 0
 
         auth_key = str(api_key or "").strip()
@@ -799,7 +800,7 @@ class ProviderManager:
             try:
                 auth_key = str(await token_provider() or "").strip()
             except Exception:
-                return 0
+                auth_key = ""
 
         headers = {"Accept": "application/json"}
         if auth_key:
@@ -807,6 +808,7 @@ class ProviderManager:
         if "openrouter.ai" in target_base:
             headers["HTTP-Referer"] = "https://github.com/ItsMeMal/NolthiraAgent"
 
+        # Live metadata is authoritative when the provider reports a context limit.
         try:
             async with httpx.AsyncClient(timeout=3.5, follow_redirects=True) as client:
                 response = await client.get(f"{target_base}/models", headers=headers)
@@ -815,12 +817,21 @@ class ProviderManager:
                         f"{target_base}/models",
                         headers={"Accept": "application/json", "x-api-key": auth_key},
                     )
-                if response.status_code != 200:
-                    return 0
-                return extract_model_context_window(response.json(), model_id)
+                if response.status_code == 200:
+                    live_limit = extract_model_context_window(response.json(), target_model)
+                    if live_limit > 0:
+                        return live_limit
         except Exception:
-            # Metadata is optional; never block agent startup when a router omits /models.
-            return 0
+            # Metadata is optional; agent startup must not depend on /models availability.
+            pass
+
+        # Some providers list the active model but omit context_length from /models.
+        # Fall back only for an exact model ID in that provider's curated catalog.
+        provider = ProviderManager.detect_active_provider(target_base)
+        for known_model in provider.curated_models:
+            if str(known_model.id).casefold() == target_model.casefold():
+                return parse_context_window_tokens(known_model.context)
+        return 0
 
     @staticmethod
     async def get_models_with_health(

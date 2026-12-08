@@ -75,12 +75,43 @@ class ScriptedLLM:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self.context_window = 0
 
     async def chat_completion(self, messages, tools=None, on_token=None):
         self.calls.append({"messages": list(messages), "tools": tools})
         if not self.responses:
             raise AssertionError("Unexpected extra LLM call")
         return self.responses.pop(0)
+
+
+class AutoCompactingScriptedLLM(ScriptedLLM):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.compaction_calls = []
+
+    async def chat_completion(self, messages, tools=None, on_token=None):
+        first = str((messages[0] or {}).get("content") or "") if messages else ""
+        if "compressing an autonomous coding agent's execution history" in first.lower():
+            self.compaction_calls.append({"messages": list(messages), "tools": tools})
+            return {
+                "role": "assistant",
+                "content": (
+                    "Goal: inspect the requested operation.\n"
+                    "Tool evidence: BUILD_ERROR_MARKER_XYZZY was present in the command output.\n"
+                    "State: tool execution finished; continue from the captured result."
+                ),
+            }
+        return await super().chat_completion(messages, tools=tools, on_token=on_token)
+
+
+class LargeDiagnosticRegistry(FakeRegistry):
+    async def execute_tool(self, name, arguments):
+        self.calls.append((name, arguments))
+        return (
+            "Exit Code: 1\nSTDERR: "
+            + ("large-build-log-" * 1600)
+            + "\nBUILD_ERROR_MARKER_XYZZY"
+        )
 
 
 def tool_call(call_id="call-1", value="ok", content=None):
@@ -220,6 +251,77 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         single_message_result = await agent.compact_history()
         self.assertEqual(single_message_result["status"], "insufficient_history")
         self.assertEqual(len(llm.calls), 0)
+
+    async def test_auto_compaction_runs_between_tool_steps_and_keeps_tool_diagnostics(self):
+        llm = AutoCompactingScriptedLLM([
+            {"role": "assistant", "content": "The tool result was compacted and the task is complete."},
+        ])
+        llm.context_window = 6000
+        memory = FakeMemory()
+        registry = LargeDiagnosticRegistry()
+        agent = NolthiraAgent(
+            llm_client=llm,
+            memory=memory,
+            skill_manager=FakeSkills(),
+            registry=registry,
+            soul_path=Path(tempfile.gettempdir()) / "nexus-test-soul-does-not-exist.md",
+            max_steps=4,
+            mode="auto",
+        )
+
+        result = await agent.run("Run the diagnostic tool and inspect its result.")
+
+        self.assertEqual(result, "The tool result was compacted and the task is complete.")
+        self.assertEqual(len(registry.calls), 1)
+        self.assertEqual(len(llm.compaction_calls), 1)
+        compact_transcript = llm.compaction_calls[0]["messages"][1]["content"]
+        self.assertIn("TOOL CALLS", compact_transcript)
+        self.assertIn("fake_tool", compact_transcript)
+        self.assertIn("TOOL RESULT", compact_transcript)
+        self.assertIn("BUILD_ERROR_MARKER_XYZZY", compact_transcript)
+        self.assertIn("BUILD_ERROR_MARKER_XYZZY", memory.get_session(agent.session_id)["summary"])
+        final_request = llm.calls[-1]["messages"]
+        self.assertTrue(any(
+            "Compacted Earlier Session Context" in str(message.get("content") or "")
+            for message in final_request
+        ))
+        self.assertLess(
+            sum(len(str(message.get("content") or "")) for message in final_request),
+            9000,
+        )
+
+    async def test_compacted_context_is_reapplied_by_a_new_agent_instance(self):
+        llm = ScriptedLLM([
+            {"role": "assistant", "content": "Earlier decisions and file changes were summarized."},
+        ])
+        agent, memory, _ = self.make_agent(llm)
+        for index in range(12):
+            memory.messages.append({"role": "user", "content": f"Historical task {index}"})
+            memory.messages.append({"role": "assistant", "content": f"Historical result {index}"})
+
+        compact_result = await agent.compact_history(keep_recent=6)
+        self.assertEqual(compact_result["status"], "compacted")
+
+        restored_agent = NolthiraAgent(
+            llm_client=ScriptedLLM([]),
+            memory=memory,
+            skill_manager=FakeSkills(),
+            registry=FakeRegistry(),
+            soul_path=Path(tempfile.gettempdir()) / "nexus-test-soul-does-not-exist.md",
+            session_id=agent.session_id,
+            mode="auto",
+        )
+        restored = await restored_agent._compact_history(
+            memory.get_session_history(restored_agent.session_id),
+        )
+        self.assertTrue(any(
+            "Compacted Earlier Session Context" in str(message.get("content") or "")
+            for message in restored
+        ))
+        self.assertFalse(any(
+            "Historical task 0" in str(message.get("content") or "")
+            for message in restored
+        ))
 
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (

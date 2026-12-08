@@ -45,6 +45,20 @@ def _estimate_text_tokens(value: Any) -> int:
     return 0
 
 
+def estimate_context_tokens(messages: Any, tools: Any = None) -> int:
+    """Conservative preflight estimate for the complete chat payload, including tool schemas."""
+    payload = {"messages": messages or [], "tools": tools or []}
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        serialized = str(payload)
+    message_count = len(messages) if isinstance(messages, (list, tuple)) else 0
+    tool_count = len(tools) if isinstance(tools, (list, tuple)) else 0
+    # Three characters per token is deliberately safer than the usage-display estimate,
+    # especially for source code, JSON arguments, paths, and tool output.
+    return max(1, (len(serialized) + 2) // 3 + (message_count * 4) + (tool_count * 8))
+
+
 class _RetryableAPIError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
