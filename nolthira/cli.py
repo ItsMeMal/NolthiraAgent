@@ -1006,7 +1006,7 @@ async def main_async():
                     continue
                 elif cmd == "/compact":
                     if len(text.split()) > 1:
-                        console.print("  [yellow]Usage: /compact[/yellow] — summarize older turns and keep the latest context.\\n")
+                        console.print("  [yellow]Usage: /compact[/yellow] — summarize older turns and keep the latest context.\n")
                     else:
                         console.print("  [dim cyan]⠋ Compacting the active session context...[/dim cyan]")
                         try:
@@ -1022,21 +1022,21 @@ async def main_async():
                                     f"{compact_result['after_context_characters']:,} characters[/dim]"
                                 )
                                 console.print(
-                                    f"  [dim]Raw SQLite history preserved ({compact_result['stored_messages']} messages).[/dim]\\n"
+                                    f"  [dim]Raw SQLite history preserved ({compact_result['stored_messages']} messages).[/dim]\n"
                                 )
                             elif compact_result["status"] == "already_compacted":
                                 console.print(
                                     f"  [dim]Session already has a saved compact summary. "
                                     f"Current context: {compact_result['after_context_messages']} messages. "
-                                    f"Raw history is preserved.\\n[/dim]"
+                                    f"Raw history is preserved.\n[/dim]"
                                 )
                             else:
                                 console.print(
                                     "  [yellow]Not enough older conversation history to compact yet. "
-                                    "No session data was changed.[/yellow]\\n"
+                                    "No session data was changed.[/yellow]\n"
                                 )
                         except Exception as exc:
-                            console.print(f"  [bold red]Compact failed:[/bold red] {exc}\\n")
+                            console.print(f"  [bold red]Compact failed:[/bold red] {exc}\n")
                     continue
                 elif cmd in ("/tokens", "/usage"):
                     from .ui.tui import render_token_usage
