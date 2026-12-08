@@ -270,6 +270,7 @@ class BaseGateway(ABC):
                 f"• `/auth [status|reconnect|logout]` — Provider account session\n"
                 f"• `/status` · `/config` — Runtime status and config\n"
                 f"• `/memory` · `/sessions` · `/resume <id>` · `/rename <title>`\n"
+                f"• `/compact` — Summarize older turns while preserving recent context\n"
                 f"• `/skills` · `/tools` · `/toolsets` — Agent tools and profiles\n"
                 f"• `/todo` · `/cron` — Task plans and scheduled jobs\n"
                 f"• `/mcp` · `/plugins` — Extensions and MCP servers\n"
