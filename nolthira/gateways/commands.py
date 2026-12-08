@@ -5,6 +5,7 @@ import os
 from typing import Any, Optional
 
 from ..config import config
+from ..core.agent import NolthiraAgent
 from ..providers.manager import ProviderManager
 from ..providers.store import ProviderConfigStore
 from ..tools.todo import TodoStore
@@ -31,6 +32,40 @@ class GatewayCommandRouter:
         parts = text.split(maxsplit=3)
         args = parts[1:] if len(parts) > 1 else []
         g = self.gateway
+
+        if cmd == "/compact":
+            lock = g._get_lock(msg.chat_id)
+            async with lock:
+                session_id = self._current_session(msg.chat_id)
+                agent = NolthiraAgent(
+                    llm_client=g.llm,
+                    memory=g.memory,
+                    skill_manager=g.skill_manager,
+                    registry=g.registry,
+                    soul_path=g.soul_path,
+                    max_steps=g.max_steps,
+                    session_id=session_id,
+                    include_persistent_memory=False,
+                    enable_learning_capture=False,
+                )
+                try:
+                    result = await agent.compact_history()
+                except Exception as exc:
+                    return f"Session compaction failed: {type(exc).__name__}: {exc}"
+            if result["status"] == "compacted":
+                return (
+                    "◈ Session compacted\\n"
+                    f"• Context: {result['before_context_messages']} → {result['after_context_messages']} messages\\n"
+                    f"• Characters: {result['before_context_characters']:,} → {result['after_context_characters']:,}\\n"
+                    f"• Raw SQLite history preserved ({result['stored_messages']} messages)."
+                )
+            if result["status"] == "already_compacted":
+                return (
+                    "◈ This session already has a saved compact summary.\\n"
+                    f"• Current context: {result['after_context_messages']} messages\\n"
+                    "• Raw SQLite history is preserved."
+                )
+            return "Not enough older conversation history to compact yet. No session data was changed."
 
         if cmd in ("/tokens", "/usage"):
             usage = getattr(g.llm, "last_usage", {}) or {}
