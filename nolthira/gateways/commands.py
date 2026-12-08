@@ -54,15 +54,15 @@ class GatewayCommandRouter:
                     return f"Session compaction failed: {type(exc).__name__}: {exc}"
             if result["status"] == "compacted":
                 return (
-                    "◈ Session compacted\\n"
-                    f"• Context: {result['before_context_messages']} → {result['after_context_messages']} messages\\n"
-                    f"• Characters: {result['before_context_characters']:,} → {result['after_context_characters']:,}\\n"
+                    "◈ Session compacted\n"
+                    f"• Context: {result['before_context_messages']} → {result['after_context_messages']} messages\n"
+                    f"• Characters: {result['before_context_characters']:,} → {result['after_context_characters']:,}\n"
                     f"• Raw SQLite history preserved ({result['stored_messages']} messages)."
                 )
             if result["status"] == "already_compacted":
                 return (
-                    "◈ This session already has a saved compact summary.\\n"
-                    f"• Current context: {result['after_context_messages']} messages\\n"
+                    "◈ This session already has a saved compact summary.\n"
+                    f"• Current context: {result['after_context_messages']} messages\n"
                     "• Raw SQLite history is preserved."
                 )
             return "Not enough older conversation history to compact yet. No session data was changed."
