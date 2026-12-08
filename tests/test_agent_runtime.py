@@ -254,9 +254,10 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auto_compaction_runs_between_tool_steps_and_keeps_tool_diagnostics(self):
         llm = AutoCompactingScriptedLLM([
+            tool_call(call_id="large-diagnostic", value="collect"),
             {"role": "assistant", "content": "The tool result was compacted and the task is complete."},
         ])
-        llm.context_window = 6000
+        llm.context_window = 10000
         memory = FakeMemory()
         registry = LargeDiagnosticRegistry()
         agent = NolthiraAgent(
