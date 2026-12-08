@@ -665,7 +665,6 @@ class NolthiraAgent:
     async def compact_history(self, keep_recent: int = 10) -> Dict[str, Any]:
         """Manually compact the active session and persist its summary boundary for future turns."""
         raw_history = self._heal_history(self.memory.get_session_history(self.session_id))
-        before_chars = sum(len(str(item.get("content") or "")) for item in raw_history)
 
         previous_meta = self.memory.get_session(self.session_id) if hasattr(self.memory, "get_session") else None
         try:
@@ -681,7 +680,7 @@ class NolthiraAgent:
         before_context = (
             [{
                 "role": "user",
-                "content": f"[Compacted Earlier Session Context ({previous_count} messages)]:\\n{previous_summary}",
+                "content": f"[Compacted Earlier Session Context ({previous_count} messages)]:\n{previous_summary}",
             }] + raw_history[previous_count:]
             if previous_is_applied
             else raw_history
