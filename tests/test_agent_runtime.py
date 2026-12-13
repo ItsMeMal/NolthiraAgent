@@ -252,10 +252,15 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(single_message_result["status"], "insufficient_history")
         self.assertEqual(len(llm.calls), 0)
 
-    async def test_auto_compaction_runs_between_tool_steps_and_keeps_tool_diagnostics(self):
+    async def test_long_current_turn_tool_results_are_not_compacted_mid_turn(self):
+        response = tool_call(call_id="large-diagnostic", value="collect")
+        signature = "active-gemini-thought-signature"
+        response["tool_calls"][0]["extra_content"] = {
+            "google": {"thought_signature": signature}
+        }
         llm = AutoCompactingScriptedLLM([
-            tool_call(call_id="large-diagnostic", value="collect"),
-            {"role": "assistant", "content": "The tool result was compacted and the task is complete."},
+            response,
+            {"role": "assistant", "content": "The tool result was inspected and the task is complete."},
         ])
         llm.context_window = 10000
         memory = FakeMemory()
@@ -272,24 +277,19 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
 
         result = await agent.run("Run the diagnostic tool and inspect its result.")
 
-        self.assertEqual(result, "The tool result was compacted and the task is complete.")
+        self.assertEqual(result, "The tool result was inspected and the task is complete.")
         self.assertEqual(len(registry.calls), 1)
-        self.assertEqual(len(llm.compaction_calls), 1)
-        compact_transcript = llm.compaction_calls[0]["messages"][1]["content"]
-        self.assertIn("TOOL CALLS", compact_transcript)
-        self.assertIn("fake_tool", compact_transcript)
-        self.assertIn("TOOL RESULT", compact_transcript)
-        self.assertIn("BUILD_ERROR_MARKER_XYZZY", compact_transcript)
-        self.assertIn("BUILD_ERROR_MARKER_XYZZY", memory.get_session(agent.session_id)["summary"])
-        final_request = llm.calls[-1]["messages"]
+        self.assertEqual(len(llm.compaction_calls), 0)
         self.assertTrue(any(
-            "Compacted Earlier Session Context" in str(message.get("content") or "")
-            for message in final_request
+            call.get("extra_content", {}).get("google", {}).get("thought_signature") == signature
+            for message in memory.messages
+            for call in (message.get("tool_calls") or [])
         ))
-        self.assertLess(
-            sum(len(str(message.get("content") or "")) for message in final_request[1:]),
-            9000,
-        )
+        self.assertTrue(any(
+            message.get("role") == "tool"
+            and "BUILD_ERROR_MARKER_XYZZY" in str(message.get("content") or "")
+            for message in memory.messages
+        ))
 
     async def test_compacted_context_is_reapplied_by_a_new_agent_instance(self):
         llm = ScriptedLLM([
@@ -325,13 +325,26 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def test_auto_compaction_preserves_current_turn_tool_call_signature(self):
-        llm = ScriptedLLM([
-            {"role": "assistant", "content": "Older turns summarized safely."},
-        ])
+        llm = AutoCompactingScriptedLLM([])
         agent, memory, _ = self.make_agent(llm)
         for index in range(10):
             memory.messages.append({"role": "user", "content": f"Historical task {index}: " + ("x" * 220)})
             memory.messages.append({"role": "assistant", "content": f"Historical result {index}: " + ("y" * 220)})
+
+        # A complete prior tool step may be summarized as part of its old turn.
+        memory.messages.extend([
+            {
+                "role": "assistant",
+                "content": "[calling tools]",
+                "tool_calls": [{
+                    "id": "old-gemini-call",
+                    "type": "function",
+                    "extra_content": {"google": {"thought_signature": "old-turn-signature"}},
+                    "function": {"name": "list_dir", "arguments": '{"path":"old"}'},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "old-gemini-call", "content": "BUILD_ERROR_MARKER_XYZZY"},
+        ])
 
         preserve_from = len(memory.messages)
         signature = "current-turn-signature-must-remain-opaque"
@@ -347,7 +360,7 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
                     "function": {"name": "list_dir", "arguments": '{"path":"."}'},
                 }],
             },
-            {"role": "tool", "tool_call_id": "gemini-call-current", "content": "Directory listing"},
+            {"role": "tool", "tool_call_id": "gemini-call-current", "content": "Current directory listing"},
         ])
 
         compacted = await agent._compact_history(
@@ -355,9 +368,14 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
             preserve_from=preserve_from,
             context_window=4096,
             trigger_ratio=0.10,
-            target_ratio=0.40,
+            target_ratio=0.10,
         )
 
+        self.assertEqual(len(llm.compaction_calls), 1)
+        compact_transcript = llm.compaction_calls[0]["messages"][1]["content"]
+        self.assertIn("TOOL CALLS", compact_transcript)
+        self.assertIn("TOOL RESULT", compact_transcript)
+        self.assertIn("BUILD_ERROR_MARKER_XYZZY", compact_transcript)
         self.assertTrue(any(
             call.get("extra_content", {}).get("google", {}).get("thought_signature") == signature
             for message in compacted
