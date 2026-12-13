@@ -288,6 +288,21 @@ def _is_safe_compaction_boundary(history: List[Dict[str, Any]], index: int) -> b
     return not pending_ids
 
 
+def _is_compaction_turn_boundary(history: List[Dict[str, Any]], index: int) -> bool:
+    """Compact only between complete user turns, never between steps in a tool-using turn."""
+    if not _is_safe_compaction_boundary(history, index) or index >= len(history):
+        return False
+    message = history[index]
+    if message.get("role") != "user":
+        return False
+    content = str(message.get("content") or "")
+    return not content.startswith((
+        "[Compacted Earlier Session Context",
+        "[Nolthira Runtime Instruction]",
+        "[Live User Steer]",
+    ))
+
+
 def _clip_compaction_text(value: Any, limit: int = 2200) -> str:
     """Keep diagnostic beginnings and endings while marking any omitted tool payload."""
     if isinstance(value, list):
@@ -383,6 +398,9 @@ class NolthiraAgent:
         self.soul_path = soul_path
         self.max_steps = max_steps
         self.session_id = session_id or str(uuid.uuid4())[:8]
+        # Raw SQLite message index at which the current run starts. Automatic compaction
+        # may summarize earlier turns but must retain this entire active tool-call chain.
+        self._active_turn_start: Optional[int] = None
         self.include_persistent_memory = bool(include_persistent_memory)
         self.enable_learning_capture = bool(enable_learning_capture)
         self.mode: str = get_mode(mode or getattr(config, "AGENT_MODE", "auto")).id
@@ -683,6 +701,7 @@ class NolthiraAgent:
             )
             compacted = await self._compact_history(
                 raw_history,
+                preserve_from=self._active_turn_start,
                 context_window=window,
                 overhead_tokens=overhead_tokens,
                 trigger_ratio=0.72 if exact_window else 0.40,
@@ -701,6 +720,7 @@ class NolthiraAgent:
         char_threshold: int = 22000,
         keep_recent: int = 10,
         force: bool = False,
+        preserve_from: Optional[int] = None,
         context_window: int = 0,
         overhead_tokens: int = 0,
         trigger_ratio: float = 0.72,
@@ -755,20 +775,28 @@ class NolthiraAgent:
         if force:
             keep_recent = max(1, min(int(keep_recent or 10), 50))
             target_split = max(0, len(working_history) - keep_recent)
-            for candidate in range(target_split, 3, -1):
-                if _is_safe_compaction_boundary(working_history, candidate):
+            for candidate in range(target_split, 1, -1):
+                if _is_compaction_turn_boundary(working_history, candidate):
                     split_idx = candidate
                     break
         else:
-            # Keep the largest recent suffix that fits. This also handles a single long
-            # tool-using turn; compaction is no longer limited to old user-turn boundaries.
+            # Keep a recent suffix that fits, but only cut at the beginning of a complete
+            # user turn. While run() is active, never compact any part of that current turn:
+            # Gemini 3 validates the original thought_signature on every tool-call step.
             summary_reserve = max(350, min(1200, int(context_window * 0.06)))
             target_history_tokens = max(
                 256,
                 int(context_window * target_ratio) - max(0, int(overhead_tokens or 0)) - summary_reserve,
             )
-            for candidate in range(2, len(working_history) + 1):
-                if not _is_safe_compaction_boundary(working_history, candidate):
+            if preserve_from is None:
+                max_split = len(working_history)
+            elif previous_summary_count:
+                max_split = max(0, 1 + int(preserve_from) - previous_summary_count)
+            else:
+                max_split = max(0, int(preserve_from))
+            max_split = min(max_split, len(working_history))
+            for candidate in range(2, max_split + 1):
+                if not _is_compaction_turn_boundary(working_history, candidate):
                     continue
                 if estimate_context_tokens(working_history[candidate:]) <= target_history_tokens:
                     split_idx = candidate
@@ -939,7 +967,12 @@ class NolthiraAgent:
             except Exception:
                 pass
 
-        # 3. Append new user message
+        # 3. Append new user message. Remember the raw-history boundary so any automatic
+        # compaction during this run preserves the complete current tool-call chain.
+        try:
+            self._active_turn_start = len(self.memory.get_session_history(self.session_id))
+        except Exception:
+            self._active_turn_start = len(history)
         self.memory.save_message(session_id=self.session_id, role="user", content=user_prompt)
         history.append({"role": "user", "content": user_prompt})
 
@@ -1465,6 +1498,7 @@ class NolthiraAgent:
                     pass
             raise
         finally:
+            self._active_turn_start = None
             if has_temp and orig_temp is not None:
                 self.llm.temperature = orig_temp
 

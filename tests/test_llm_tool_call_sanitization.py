@@ -1,7 +1,8 @@
 import json
 import unittest
+from unittest.mock import patch
 
-from nolthira.core.llm import normalize_tool_calls, sanitize_messages
+from nolthira.core.llm import LLMClient, normalize_tool_calls, sanitize_messages
 
 
 class ToolCallSanitizationTests(unittest.TestCase):
@@ -76,6 +77,105 @@ class ToolCallSanitizationTests(unittest.TestCase):
         ])
         self.assertEqual(calls, [])
         self.assertEqual(rejected, 2)
+
+    def test_sanitize_messages_preserves_gemini_thought_signature(self):
+        signature = "opaque-gemini-signature-DO-NOT-ALTER"
+        message = {
+            "role": "assistant",
+            "content": "[calling tools]",
+            "tool_calls": [{
+                "id": "call-gemini",
+                "type": "function",
+                "extra_content": {"google": {"thought_signature": signature}},
+                "function": {"name": "list_dir", "arguments": '{"path":"."}'},
+            }],
+        }
+
+        sanitized = sanitize_messages([message])
+
+        self.assertEqual(
+            sanitized[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            signature,
+        )
+        normalized, rejected = normalize_tool_calls(sanitized[0]["tool_calls"])
+        self.assertEqual(rejected, 0)
+        self.assertEqual(
+            normalized[0]["extra_content"]["google"]["thought_signature"],
+            signature,
+        )
+
+    async def test_streaming_tool_call_keeps_gemini_signature_from_sse_delta(self):
+        signature = "opaque-gemini-signature-from-stream"
+        chunks = [
+            {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-gemini-stream",
+                            "type": "function",
+                            "extra_content": {"google": {"thought_signature": signature}},
+                            "function": {"name": "list_dir", "arguments": '{"path":'},
+                        }]
+                    }
+                }]
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": {"arguments": '"."}'},
+                        }]
+                    }
+                }]
+            },
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ]
+        lines = ["data: " + json.dumps(chunk) for chunk in chunks] + ["data: [DONE]"]
+
+        class FakeStreamResponse:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def aiter_lines(self):
+                for line in lines:
+                    yield line
+
+        class FakeAsyncClient:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            def stream(self, *_args, **_kwargs):
+                return FakeStreamResponse()
+
+        client = LLMClient(api_key="test", api_base="https://example.invalid/v1", model="gemini-3.8-flash")
+        with patch("nolthira.core.llm.httpx.AsyncClient", FakeAsyncClient):
+            response = await client._stream_completion(
+                "https://example.invalid/v1/chat/completions",
+                {},
+                [{"role": "user", "content": "List this directory."}],
+                None,
+                "auto",
+                lambda _token: None,
+            )
+
+        sanitized = sanitize_messages([response])
+        tool_call = sanitized[0]["tool_calls"][0]
+        self.assertEqual(tool_call["function"]["name"], "list_dir")
+        self.assertEqual(json.loads(tool_call["function"]["arguments"]), {"path": "."})
+        self.assertEqual(tool_call["extra_content"]["google"]["thought_signature"], signature)
 
     def test_normalizes_dictionary_arguments_from_compatible_providers(self):
         calls, rejected = normalize_tool_calls([{

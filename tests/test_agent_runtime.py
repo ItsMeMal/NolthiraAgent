@@ -324,6 +324,53 @@ class AgentRuntimeContinuationTests(unittest.IsolatedAsyncioTestCase):
             for message in restored
         ))
 
+    async def test_auto_compaction_preserves_current_turn_tool_call_signature(self):
+        llm = ScriptedLLM([
+            {"role": "assistant", "content": "Older turns summarized safely."},
+        ])
+        agent, memory, _ = self.make_agent(llm)
+        for index in range(10):
+            memory.messages.append({"role": "user", "content": f"Historical task {index}: " + ("x" * 220)})
+            memory.messages.append({"role": "assistant", "content": f"Historical result {index}: " + ("y" * 220)})
+
+        preserve_from = len(memory.messages)
+        signature = "current-turn-signature-must-remain-opaque"
+        memory.messages.extend([
+            {"role": "user", "content": "Read all project docs."},
+            {
+                "role": "assistant",
+                "content": "[calling tools]",
+                "tool_calls": [{
+                    "id": "gemini-call-current",
+                    "type": "function",
+                    "extra_content": {"google": {"thought_signature": signature}},
+                    "function": {"name": "list_dir", "arguments": '{"path":"."}'},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "gemini-call-current", "content": "Directory listing"},
+        ])
+
+        compacted = await agent._compact_history(
+            memory.get_session_history(agent.session_id),
+            preserve_from=preserve_from,
+            context_window=4096,
+            trigger_ratio=0.10,
+            target_ratio=0.40,
+        )
+
+        self.assertTrue(any(
+            call.get("extra_content", {}).get("google", {}).get("thought_signature") == signature
+            for message in compacted
+            for call in (message.get("tool_calls") or [])
+        ))
+        self.assertTrue(any(
+            message.get("role") == "tool"
+            and message.get("tool_call_id") == "gemini-call-current"
+            for message in compacted
+        ))
+        self.assertGreater(memory.get_session(agent.session_id)["summary_msg_count"], 0)
+        self.assertLessEqual(memory.get_session(agent.session_id)["summary_msg_count"], preserve_from)
+
     async def test_legacy_xml_tool_invocation_is_dispatched_instead_of_shown_as_text(self):
         legacy_tool_text = (
             "fake_tool\n</invoke>\n"

@@ -59,6 +59,81 @@ def estimate_context_tokens(messages: Any, tools: Any = None) -> int:
     return max(1, (len(serialized) + 2) // 3 + (message_count * 4) + (tool_count * 8))
 
 
+def _merge_stream_metadata(existing: Any, incoming: Any) -> Any:
+    """Merge streamed provider metadata without altering opaque signature payloads."""
+    if isinstance(existing, dict) and isinstance(incoming, dict):
+        merged = dict(existing)
+        for key, value in incoming.items():
+            merged[key] = _merge_stream_metadata(merged.get(key), value)
+        return merged
+    return incoming
+
+
+def _merge_streamed_tool_call(
+    calls: Dict[int, Dict[str, Any]],
+    index: int,
+    chunk: Dict[str, Any],
+) -> None:
+    """Accumulate a streamed tool call while retaining provider-specific fields such as Gemini signatures."""
+    function = chunk.get("function") if isinstance(chunk.get("function"), dict) else {}
+    raw_arguments = function.get("arguments")
+    if raw_arguments is None:
+        arguments_chunk = ""
+    elif isinstance(raw_arguments, str):
+        arguments_chunk = raw_arguments
+    else:
+        arguments_chunk = json.dumps(raw_arguments, ensure_ascii=False)
+
+    if index not in calls:
+        call = {key: value for key, value in chunk.items() if key != "index"}
+        call["id"] = str(chunk.get("id") or "")
+        call["type"] = chunk.get("type") or "function"
+        normalized_function = dict(function)
+        normalized_function["name"] = str(function.get("name") or "")
+        normalized_function["arguments"] = arguments_chunk
+        call["function"] = normalized_function
+        calls[index] = call
+        return
+
+    call = calls[index]
+    incoming_id = str(chunk.get("id") or "")
+    current_id = str(call.get("id") or "")
+    if incoming_id:
+        if not current_id:
+            call["id"] = incoming_id
+        elif incoming_id == current_id:
+            pass
+        elif incoming_id.startswith(current_id):
+            call["id"] = incoming_id
+        else:
+            call["id"] = current_id + incoming_id
+
+    current_function = call.setdefault("function", {})
+    current_name = str(current_function.get("name") or "")
+    incoming_name = str(function.get("name") or "")
+    if incoming_name:
+        if not current_name:
+            current_function["name"] = incoming_name
+        elif incoming_name == current_name:
+            pass
+        elif incoming_name.startswith(current_name):
+            current_function["name"] = incoming_name
+        else:
+            current_function["name"] = current_name + incoming_name
+
+    if arguments_chunk:
+        current_function["arguments"] = str(current_function.get("arguments") or "") + arguments_chunk
+
+    # Keep all non-standard function fields and all tool-call-level extensions. Gemini
+    # delivers its required signature as extra_content.google.thought_signature.
+    for key, value in function.items():
+        if key not in {"name", "arguments"}:
+            current_function[key] = _merge_stream_metadata(current_function.get(key), value)
+    for key, value in chunk.items():
+        if key not in {"index", "id", "type", "function"}:
+            call[key] = _merge_stream_metadata(call.get(key), value)
+
+
 class _RetryableAPIError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
@@ -697,50 +772,7 @@ class LLMClient:
                                 else:
                                     idx = max(tool_calls_dict)
 
-                                fn = tc.get("function") or {}
-                                fn_name_chunk = fn.get("name") or ""
-                                fn_args_chunk = fn.get("arguments")
-                                if fn_args_chunk is None:
-                                    fn_args_chunk = ""
-                                elif not isinstance(fn_args_chunk, str):
-                                    fn_args_chunk = json.dumps(fn_args_chunk)
-
-                                if idx not in tool_calls_dict:
-                                    tool_calls_dict[idx] = {
-                                        "id": tc_id_chunk,
-                                        "type": "function",
-                                        "function": {
-                                            "name": fn_name_chunk,
-                                            "arguments": fn_args_chunk,
-                                        },
-                                    }
-                                else:
-                                    cur_id = tool_calls_dict[idx].get("id") or ""
-                                    if tc_id_chunk:
-                                        if not cur_id:
-                                            tool_calls_dict[idx]["id"] = tc_id_chunk
-                                        elif tc_id_chunk == cur_id:
-                                            pass  # repeated ID across chunks
-                                        elif tc_id_chunk.startswith(cur_id):
-                                            tool_calls_dict[idx]["id"] = tc_id_chunk
-                                        else:
-                                            tool_calls_dict[idx]["id"] = cur_id + tc_id_chunk
-
-                                    cur_name = tool_calls_dict[idx]["function"].get("name") or ""
-                                    if fn_name_chunk:
-                                        if not cur_name:
-                                            tool_calls_dict[idx]["function"]["name"] = fn_name_chunk
-                                        elif fn_name_chunk == cur_name:
-                                            pass  # repeated name across chunks (common on proxies)
-                                        elif fn_name_chunk.startswith(cur_name):
-                                            tool_calls_dict[idx]["function"]["name"] = fn_name_chunk
-                                        else:
-                                            tool_calls_dict[idx]["function"]["name"] = cur_name + fn_name_chunk
-
-                                    if fn_args_chunk:
-                                        tool_calls_dict[idx]["function"]["arguments"] = (
-                                            (tool_calls_dict[idx]["function"].get("arguments") or "") + fn_args_chunk
-                                        )
+                                _merge_streamed_tool_call(tool_calls_dict, idx, tc)
                         except _RetryableAPIError:
                             raise
                         except Exception:
