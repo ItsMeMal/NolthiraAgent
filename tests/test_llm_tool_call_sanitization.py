@@ -5,7 +5,7 @@ from unittest.mock import patch
 from nolthira.core.llm import LLMClient, normalize_tool_calls, sanitize_messages
 
 
-class ToolCallSanitizationTests(unittest.TestCase):
+class ToolCallSanitizationTests(unittest.IsolatedAsyncioTestCase):
     def test_keeps_valid_calls_and_canonicalizes_arguments(self):
         messages = [{
             "role": "assistant",
