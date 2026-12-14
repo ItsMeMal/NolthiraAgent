@@ -58,7 +58,7 @@ SLASH_COMMANDS = [
     ("/config", "View active runtime settings and configuration", "Utility"),
     ("/setup", "Interactive onboarding wizard (provider, model, mode, sandbox, gateway)", "Utility"),
     ("/sandbox", "Switch execution backend: local, docker, or ssh (/sandbox status)", "Security"),
-    ("/mascot", "Preview or configure Piko mascot mode (auto|pixel|kitty|iterm2|sixel)", "Utility"),
+    ("/mascot", "Switch or preview mascot (chibi|piko|auto|pixel|kitty|iterm2|sixel)", "Utility"),
     ("/new", "Start a new clean session context", "Session"),
     ("/clear", "Clear terminal screen and show banner", "Utility"),
     ("/help", "Display command palette", "Utility"),
