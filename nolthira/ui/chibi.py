@@ -13,7 +13,9 @@ from rich.text import Text
 from .chibi_data import COLS, DATA, FRAMES, ROWS_PX
 
 # Two sizes: the whole body, or a close-up cropped from the same frames for short terminals
-_SPARE_LINES = 8  # telemetry + input box
+# Telemetry, rules, input box, toolbar and the completion menu space prompt_toolkit reserves.
+# With less than this the composer silently clips the status lines.
+_SPARE_LINES = 16
 _CLOSE_W, _CLOSE_H = 48, 38
 # Top-left corner of the close-up per state, so the face and its prop stay in view
 _CLOSE_AT = {
