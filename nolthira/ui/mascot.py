@@ -580,7 +580,7 @@ def build_piko_renderable(
 
     info = Text()
     info.append("◈ NOLTHIRA ", style="bold #00ffd7")
-    info.append("PIKO ", style="bold #f472b6")
+    info.append("CHIBI " if chibi.chibi_selected() and chibi.chibi_fits(width) else "PIKO ", style="bold #f472b6")
     info.append(badge_text, style=badge_style)
     info.append(f"  {mode_spec.icon} {mode_spec.label}", style=f"bold {mode_spec.color}")
     info.append(f"  ·  {model_short}\n", style="dim #94a3b8")
