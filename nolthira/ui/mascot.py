@@ -193,31 +193,139 @@ _POSE_COZY_WAIT = [
     ".....FF....FF.....",
 ]
 
-# Multi-phase choreography sequences (rich & non-repetitive)
-_THINK_SEQUENCE = [
-    _POSE_IDLE_CENTER, _POSE_IDLE_CENTER,
-    _POSE_LOOK_RIGHT, _POSE_LOOK_RIGHT,
-    _POSE_IDLE_CENTER,
-    _POSE_HAPPY_BLINK,
-    _POSE_LOOK_LEFT, _POSE_LOOK_LEFT,
-    _POSE_WALK_RIGHT, _POSE_JUMP_HIGH, _POSE_SQUISH_LAND,
-    _POSE_WALK_LEFT, _POSE_IDLE_CENTER,
-    _POSE_HAPPY_BLINK, _POSE_JUMP_HIGH, _POSE_SQUISH_LAND,
-]
+# Natural choreography (~0.1s per frame). The body never changes shape at random:
+# the eyes lead, the body follows, and calm holds vary in length.
+_IDLE = [r.replace("Y", ".").replace("K", ".") for r in _POSE_IDLE_CENTER]
 
-_TOOL_SEQUENCE = [
-    _POSE_TOOL_WORK_A, _POSE_TOOL_WORK_B,
-    _POSE_WALK_RIGHT, _POSE_TOOL_WORK_A,
-    _POSE_JUMP_HIGH, _POSE_SQUISH_LAND,
-    _POSE_WALK_LEFT, _POSE_TOOL_WORK_B,
-]
 
-_COZY_SEQUENCE = [
-    _POSE_COZY_WAIT, _POSE_COZY_WAIT,
-    _POSE_LOOK_RIGHT, _POSE_HAPPY_BLINK,
-    _POSE_JUMP_HIGH, _POSE_SQUISH_LAND,
-    _POSE_LOOK_LEFT, _POSE_COZY_WAIT,
-]
+def _sink(pose: List[str]) -> List[str]:
+    """Exhale / crouch: body drops one pixel, feet stay planted."""
+    return ["." * 18] + pose[:6] + [pose[7]]
+
+
+def _air(pose: List[str]) -> List[str]:
+    """Hop: same compact body, feet leave the floor."""
+    return pose[:6] + [pose[7], "." * 18]
+
+
+def _eyes(dx: int = 0, style: str = "open") -> List[str]:
+    """Idle body with only the eyes changed."""
+    top, bottom = list("...HAAAAAAAAAAH..."), list("...AAAAAAAAAAAA...")
+    marks = {
+        "open": ({6: "W", 7: "E", 10: "E", 11: "W"}, {7: "E", 10: "E"}),
+        "half": ({}, {6: "E", 7: "E", 10: "E", 11: "E"}),
+        "happy": ({6: "E", 11: "E"}, {5: "E", 7: "E", 10: "E", 12: "E"}),
+    }[style]
+    for row, cells in zip((top, bottom), marks):
+        for col, char in cells.items():
+            row[col + dx] = char
+    return _IDLE[:2] + ["".join(top), "".join(bottom)] + _IDLE[4:]
+
+
+_OPEN = _eyes()
+_HALF = _eyes(style="half")
+_HAPPY = _eyes(style="happy")
+_RIGHT = _eyes(1)
+_LEFT = _eyes(-1)
+_BLINK = [_HALF, _HALF]
+
+
+def _breathe(n: int, eyes: List[str] = _OPEN, start: int = 0) -> List[List[str]]:
+    """Slow breathing: 1.4s up, 1.0s down."""
+    return [eyes if (start + i) % 24 < 14 else _sink(eyes) for i in range(n)]
+
+
+def _glance(eyes: List[str], n: int) -> List[List[str]]:
+    """Eyes move first, a short settle, then hold."""
+    return [eyes] * 3 + [_sink(eyes)] * 2 + [eyes] * n
+
+
+_HOP = [_sink(_OPEN)] * 3 + [_air(_HAPPY)] * 3 + [_sink(_HAPPY)] * 3 + [_HAPPY] * 6
+
+_THINK_SEQUENCE = (
+    _breathe(31) + _BLINK + _breathe(19, start=9)
+    + _glance(_RIGHT, 9) + [_OPEN] * 2 + _BLINK + _glance(_LEFT, 6)
+    + _breathe(27) + _BLINK + [_OPEN] * 2 + _BLINK
+    + _breathe(22, start=4) + _HOP + _breathe(12)
+)
+
+def _face(rows: Dict[int, str], base: List[str] = _OPEN) -> List[str]:
+    """Copy of a pose with a few rows replaced."""
+    return [rows.get(i, r) for i, r in enumerate(base)]
+
+
+def _shift(pose: List[str], dx: int) -> List[str]:
+    if dx == 0:
+        return pose
+    return ["." * dx + r[:-dx] if dx > 0 else r[-dx:] + "." * -dx for r in pose]
+
+
+def _put(pose: List[str], cells: List[Tuple[int, int, str]]) -> List[str]:
+    """Add small props (sweat, Zzz) on empty pixels only."""
+    rows = [list(r) for r in pose]
+    for row, col, char in cells:
+        if rows[row][col] == ".":
+            rows[row][col] = char
+    return ["".join(r) for r in rows]
+
+
+# Executing: head down, tapping away, wipes a sweat drop, pleased with itself
+_WORK = _face({2: "...HAAAAAAAAAAH...", 3: "...AAWEAAAAEWAA..."})
+_TAP = [_shift(_WORK, -1)] * 2 + [_sink(_WORK)] + [_shift(_WORK, 1)] * 2 + [_sink(_WORK)]
+_TOOL_SEQUENCE = (
+    _TAP * 4
+    + [_put(_HALF, [(r, 15, "D")]) for r in (0, 0, 0, 1, 1, 2, 2, 3, 3)]
+    + _TAP * 3 + [_HAPPY] * 6
+)
+
+# Synthesizing: looks up, nods along, then "aha!"
+_UP = _face({2: "...HAAWEAAEWAAH...", 3: "...AAAAAAAAAAAA..."})
+_SYNTH_SEQUENCE = (
+    [_UP] * 12 + [_sink(_UP)] * 3 + [_UP] * 8 + [_sink(_UP)] * 3
+    + [_HAPPY] * 4 + [_sink(_HAPPY)] * 2 + [_air(_HAPPY)] * 3 + [_sink(_HAPPY)] * 2 + [_HAPPY] * 5
+)
+
+# Retrying: startled, shakes it off, goes dizzy, tries again
+_SHOCK = _face({
+    1: "....HHAAAAAAHH....",
+    2: "...HAWWAAAAWWAH...",
+    3: "...AAWEAAAAEWAA...",
+    4: "..PPAAAAMMAAAAPP..",
+    5: "...BBBCCMMCCBBB...",
+})
+_DIZZY = _face({2: "...HAEAEAAEAEAH...", 3: "...AAAEAAAAEAAA...", 4: "..PPAEAEMMEAEAPP.."})
+_FOCUS = _face({2: "...HAEEAAAAEEAH...", 3: "...AAAEEAAEEAAA..."})
+_RETRY_SEQUENCE = (
+    [_SHOCK] * 7
+    + [_shift(_SHOCK, d) for d in (-1, -1, 1, 1, -1, 1)]
+    + [_shift(_DIZZY, d) for d in (-1, -1, -1, 0, 0, 0, 1, 1, 1, 0, 0, 0)]
+    + _BLINK + [_FOCUS] * 8 + [_sink(_FOCUS)] * 3 + [_air(_FOCUS)] * 3 + [_sink(_FOCUS)] * 2
+)
+
+# Long wait: yawns, dozes off with a Zzz, wakes up startled and pretends nothing happened
+_YAWN = _face({4: "..PPAAAMMMMAAAPP..", 5: "...BBBCMMMMCBBB..."}, _HALF)
+_SLEEP_EYES = _BLINK[0]
+_Z_SMALL = [(2, 15, "K"), (2, 16, "K"), (3, 15, "K"), (3, 16, "K")]
+_Z_BIG = [(0, 15, "Y"), (0, 16, "Y"), (0, 17, "Y"), (1, 16, "Y"), (2, 15, "Y"), (3, 15, "Y"), (3, 16, "Y"), (3, 17, "Y")]
+_SNORE = (
+    [_SLEEP_EYES] * 6 + [_put(_SLEEP_EYES, _Z_SMALL)] * 5
+    + [_put(_sink(_SLEEP_EYES), _Z_BIG)] * 8 + [_sink(_SLEEP_EYES)] * 4
+)
+_COZY_SEQUENCE = (
+    _breathe(14, _HALF) + [_YAWN] * 10 + _breathe(10, _HALF)
+    + _SNORE * 2
+    + [_SHOCK] * 4 + [_air(_SHOCK)] * 3 + [_sink(_SHOCK)] * 2
+    + [_LEFT] * 5 + [_RIGHT] * 5 + [_HAPPY] * 8
+)
+
+
+def _add_sparkles(pose: List[str], frame_idx: int) -> List[str]:
+    """Two slow twinkles in the empty corners."""
+    rows = [list(r) for r in pose]
+    for (row, col, char, offset) in ((0, 1, "Y", 0), (1, 16, "K", 23)):
+        if ((frame_idx + offset) % 46) < 14 and rows[row][col] == ".":
+            rows[row][col] = char
+    return ["".join(r) for r in rows]
 
 
 def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> Tuple[List[str], Dict[str, Optional[str]]]:
@@ -226,8 +334,11 @@ def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> 
         seq = _COZY_SEQUENCE if elapsed >= 25.0 and (frame_idx // 12) % 3 == 2 else _TOOL_SEQUENCE
         pal_list = _THEME_PALETTES["tool"]
     elif mode_kind == "synth":
-        seq = _THINK_SEQUENCE
+        seq = _SYNTH_SEQUENCE
         pal_list = _THEME_PALETTES["synth"]
+    elif mode_kind == "retry":
+        seq = _RETRY_SEQUENCE
+        pal_list = _THEME_PALETTES["tool"]
     elif elapsed >= 20.0:
         seq = _COZY_SEQUENCE
         pal_list = _THEME_PALETTES["cozy"]
@@ -236,7 +347,10 @@ def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> 
         pal_list = _THEME_PALETTES["think"]
 
     pose = seq[frame_idx % len(seq)]
-    pal_tuple = pal_list[(frame_idx // 4) % len(pal_list)]
+    # Sparkles would clutter the Zzz and the shaking, so only calm/busy states get them
+    if seq is not _COZY_SEQUENCE and seq is not _RETRY_SEQUENCE:
+        pose = _add_sparkles(pose, frame_idx)
+    pal_tuple = pal_list[(frame_idx // len(seq)) % len(pal_list)]
     hl, up, mid, low, sh, blush, foot, sp_a, sp_b = pal_tuple
     cmap: Dict[str, Optional[str]] = {
         ".": None,
@@ -250,8 +364,9 @@ def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> 
         "P": blush,
         "M": "#f43f5e",
         "F": foot,
-        "Y": sp_a if (frame_idx % 2 == 0) else sp_b,
-        "K": sp_b if (frame_idx % 2 == 0) else sp_a,
+        "D": "#7dd3fc",
+        "Y": sp_a,
+        "K": sp_b,
     }
     return pose, cmap
 
@@ -410,7 +525,11 @@ def build_piko_renderable(
 ):
     """Build the unified multi-color Pixel Sprite + live telemetry grid for Rich Live."""
     msg_low = (message or "").lower()
-    if msg_low.startswith("executing") or "tool" in msg_low:
+    if "retry" in msg_low:
+        mode_kind = "retry"
+        badge_text = " RETRYING "
+        badge_style = "bold #11111b on #fb7185"
+    elif msg_low.startswith("executing") or "tool" in msg_low:
         mode_kind = "tool"
         badge_text = " EXECUTING "
         badge_style = "bold #11111b on #f59e0b"
@@ -418,10 +537,6 @@ def build_piko_renderable(
         mode_kind = "synth"
         badge_text = " SYNTHESIZING "
         badge_style = "bold #11111b on #c084fc"
-    elif "retry" in msg_low:
-        mode_kind = "tool"
-        badge_text = " RETRYING "
-        badge_style = "bold #11111b on #fb7185"
     else:
         mode_kind = "think"
         badge_text = " THINKING "
