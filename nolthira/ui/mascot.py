@@ -611,10 +611,11 @@ def build_piko_renderable(
     hint_label = busy_hint or "Esc / Ctrl+C to interrupt"
     info.append(hint_label, style="dim #94a3b8")
 
-    if chibi.chibi_selected() and chibi.chibi_fits(width):
+    size = chibi.chibi_size(width) if chibi.chibi_selected() else None
+    if size:
         # Too tall to sit beside the telemetry, so it goes underneath
         state = chibi.chibi_state(mode_kind, elapsed)
-        return Group(chibi.render_chibi_text(state, frame_idx % chibi.FRAMES), info)
+        return Group(chibi.render_chibi_text(state, frame_idx % chibi.FRAMES, size), info)
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(no_wrap=True)

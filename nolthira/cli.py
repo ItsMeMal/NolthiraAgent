@@ -1550,10 +1550,11 @@ async def main_async():
                         if sub == "chibi":
                             from .ui import chibi
                             width = getattr(console, "width", 100) or 100
-                            if chibi.chibi_fits(width):
-                                console.print(chibi.render_chibi_text("idle", 0))
+                            size = chibi.chibi_size(width)
+                            if size:
+                                console.print(chibi.render_chibi_text("idle", 0, size))
                             else:
-                                console.print(f"  [#f59e0b]Terminal too small for chibi (needs {chibi.MIN_WIDTH}x{chibi.MIN_HEIGHT}); Piko is shown until it is bigger.[/#f59e0b]")
+                                console.print(f"  [#f59e0b]Terminal too small for chibi ({width}x{chibi.terminal_lines()}, needs {chibi.MIN_WIDTH}x{chibi.MIN_HEIGHT}); Piko is shown until it is bigger.[/#f59e0b]")
                         console.print()
                     elif sub in ("auto", "pixel", "kitty", "iterm2", "sixel"):
                         os.environ["NOLTHIRA_MASCOT_MODE"] = sub
