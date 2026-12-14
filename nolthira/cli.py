@@ -1543,12 +1543,24 @@ async def main_async():
                     )
                     parts = text.strip().split()
                     sub = parts[1].lower() if len(parts) > 1 else ""
-                    if sub in ("auto", "pixel", "kitty", "iterm2", "sixel"):
+                    if sub in ("chibi", "piko"):
+                        os.environ["NOLTHIRA_MASCOT"] = sub
+                        ProviderManager.update_env_file({"NOLTHIRA_MASCOT": sub}, env_path)
+                        console.print(f"\n  [bold #22c55e]✔ Mascot:[/bold #22c55e] [bold #00ffd7]{sub}[/bold #00ffd7]")
+                        if sub == "chibi":
+                            from .ui import chibi
+                            width = getattr(console, "width", 100) or 100
+                            if chibi.chibi_fits(width):
+                                console.print(chibi.render_chibi_text("idle", 0))
+                            else:
+                                console.print(f"  [#f59e0b]Terminal too small for chibi (needs {chibi.MIN_WIDTH}x{chibi.MIN_HEIGHT}); Piko is shown until it is bigger.[/#f59e0b]")
+                        console.print()
+                    elif sub in ("auto", "pixel", "kitty", "iterm2", "sixel"):
                         os.environ["NOLTHIRA_MASCOT_MODE"] = sub
                         console.print(f"\n  [bold #22c55e]✔ Mascot renderer mode:[/bold #22c55e] [bold #00ffd7]{sub}[/bold #00ffd7] (active: {detect_graphics_protocol(sub)})\n")
                     else:
                         proto = detect_graphics_protocol()
-                        console.print(f"\n  [bold #00ffd7]◈ Piko Pixel Mascot Preview[/bold #00ffd7] [dim](mode: {proto})[/dim]\n")
+                        console.print(f"\n  [bold #00ffd7]◈ Mascot Preview[/bold #00ffd7] [dim](mode: {proto})[/dim]\n")
                         if proto in ("kitty", "iterm2", "sixel") and sub == "native":
                             png = render_mascot_png_bytes(0, 0.0, "think", scale=5)
                             seq = encode_kitty_image(png) if proto == "kitty" else (encode_iterm2_image(png) if proto == "iterm2" else encode_sixel_image(0, 0.0, "think", scale=3))
@@ -1558,7 +1570,7 @@ async def main_async():
                             console.print(build_piko_renderable(0, 1.2, "Thinking & coordinating...", llm.model, getattr(console, "width", 100) or 100, agent.mode))
                             console.print()
                             console.print(build_piko_renderable(4, 3.5, "Executing write_file...", llm.model, getattr(console, "width", 100) or 100, agent.mode))
-                            console.print("  [dim]Tip: /mascot [auto|pixel|kitty|iterm2|sixel] · /mascot native[/dim]\n")
+                            console.print("  [dim]Tip: /mascot [chibi|piko] · /mascot [auto|pixel|kitty|iterm2|sixel] · /mascot native[/dim]\n")
                     continue
                 elif cmd in ("/clear", "/cls"):
                     os.system("cls" if os.name == "nt" else "clear")

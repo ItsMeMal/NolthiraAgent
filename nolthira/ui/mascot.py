@@ -12,8 +12,11 @@ import struct
 import zlib
 from typing import Dict, List, Optional, Tuple
 
+from rich.console import Group
 from rich.table import Table
 from rich.text import Text
+
+from . import chibi
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +610,11 @@ def build_piko_renderable(
     info.append("  ·  ", style="dim")
     hint_label = busy_hint or "Esc / Ctrl+C to interrupt"
     info.append(hint_label, style="dim #94a3b8")
+
+    if chibi.chibi_selected() and chibi.chibi_fits(width):
+        # Too tall to sit beside the telemetry, so it goes underneath
+        state = chibi.chibi_state(mode_kind, elapsed)
+        return Group(chibi.render_chibi_text(state, frame_idx % chibi.FRAMES), info)
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(no_wrap=True)
