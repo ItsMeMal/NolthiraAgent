@@ -273,7 +273,8 @@ class BusyInputTests(unittest.IsolatedAsyncioTestCase):
         )
         frag_txt = "".join(t for _, t in frags)
         self.assertIn("Queued (2)", frag_txt)
-        self.assertIn("╰─❯ ", frag_txt)
+        self.assertIn("╭", frag_txt)
+        self.assertIn("│ ❯ ", frag_txt)
 
         bar = build_bottom_toolbar(
             "code",
@@ -289,11 +290,10 @@ class BusyInputTests(unittest.IsolatedAsyncioTestCase):
         )
         bar_txt = "".join(t for _, t in bar)
         self.assertIn("ctx 15%", bar_txt)
-        self.assertIn("2.3s", bar_txt)
         self.assertIn("2 queued", bar_txt)
-        self.assertIn("tab", bar_txt)
-        self.assertIn("ctrl+s", bar_txt)
-        self.assertIn("ctrl+c", bar_txt)
+        self.assertIn("╰", bar_txt)
+        self.assertNotIn("2.3s", bar_txt)
+        self.assertNotIn("ctrl+s", bar_txt)
 
 
 if __name__ == "__main__":

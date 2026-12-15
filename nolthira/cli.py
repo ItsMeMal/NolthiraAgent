@@ -72,6 +72,7 @@ pt_style = Style.from_dict({
     'mode-ask': 'bg:#052e16 #4ade80 bold',
     'mode-turbo': 'bg:#451a03 #fbbf24 bold',
     'box-bottom': '#00ffd7 bold',
+    'input-frame': '#38bdf8',
     'rprompt': '#64748b',
     'rprompt-key': '#38bdf8 bold',
     'placeholder': '#94a3b8 italic',
@@ -130,24 +131,31 @@ def build_prompt_fragments(
     model_short = model_name.split("/")[-1] if "/" in model_name else model_name
 
     if busy:
-        rule_w = max(36, min(term_width - 2, 110))
-        rule_line = "─" * rule_w
-        parts = [[('class:busy-sep', f'\n{rule_line}\n')]]
+        # The mascot scene is its own full-width frame. Keep the composer in a separate
+        # frame below it, matching the reference layout without wrapping the whole banner.
+        frame_width = max(36, term_width - 2)
+        frame_top = "╭" + "─" * (frame_width - 2) + "╮"
+        parts = []
         if busy_ansi:
             parts.append(ANSI(busy_ansi))
-            parts.append([('class:busy-sep', '\n')])
         else:
             parts.append([
-                ('class:app-name', '  ◈ nolthira'),
+                ('class:app-name', '◈ nolthira'),
                 ('class:dim', ' · '),
                 (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
-                ('class:dim', f' · {model_short} · Working...\n'),
+                ('class:dim', f' · {model_short} · Working...'),
             ])
         if queue_count > 0 and queue_preview:
             first_q = queue_preview[0] if len(queue_preview[0]) <= 56 else queue_preview[0][:53] + "..."
             more = f" (+{queue_count - 1} more)" if queue_count > 1 else ""
-            parts.append([('class:busy-queue', f'  ↳ Queued ({queue_count}): '), ('class:workspace', f'{first_q}{more}\n')])
-        parts.append([('class:busy-sep', f'{rule_line}\n'), ('class:box-bottom', '╰─❯ ')])
+            parts.append([
+                ('class:busy-queue', f'\n  ↳ Queued ({queue_count}): '),
+                ('class:workspace', f'{first_q}{more}'),
+            ])
+        parts.append([
+            ('class:input-frame', f'\n{frame_top}\n│ '),
+            ('class:box-bottom', '❯ '),
+        ])
         return merge_formatted_text(parts)
 
     frags = [
@@ -184,33 +192,50 @@ def build_bottom_toolbar(
     workspace_name: str = "",
     git_branch: str = "",
     queue_count: int = 0,
+    term_width: int = 100,
 ):
-    """Build single-line bottom HUD bar with Hermes-style busy telemetry + Nolthira mode/ctx."""
+    """Build the bottom HUD; busy mode adds the composer's closing border above it."""
     spec = get_mode(mode_id)
+    if busy:
+        frame_width = max(36, term_width - 2)
+        frags = [
+            ('class:input-frame', '╰' + '─' * (frame_width - 2) + '╯\n'),
+            ('class:bottom-toolbar', ' '),
+            (f'class:mode-{spec.id}', f' {spec.label} '),
+        ]
+        if model_name:
+            model_short = model_name.split("/")[-1] if "/" in model_name else model_name
+            frags.extend([
+                ('class:bottom-toolbar.sep', '· '),
+                ('class:bottom-toolbar', f'{model_short} '),
+            ])
+        if ctx_summary:
+            bar = str(ctx_summary.get('bar', '')).strip('[]')
+            frags.extend([
+                ('class:bottom-toolbar.sep', '· '),
+                ('class:hud-ctx', f"{ctx_summary.get('label', 'ctx --')} {bar} "),
+            ])
+        if queue_count > 0:
+            frags.extend([
+                ('class:bottom-toolbar.sep', '· '),
+                ('class:busy-queue', f'{queue_count} queued '),
+            ])
+        return frags
+
     frags = [
         ('class:bottom-toolbar', ' '),
         (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
     ]
     if model_name:
         m_short = model_name.split("/")[-1] if "/" in model_name else model_name
-        frags.extend([
-            ('class:bottom-toolbar', f' {m_short} '),
-        ])
+        frags.append(('class:bottom-toolbar', f' {m_short} '))
     else:
-        frags.extend([
-            ('class:bottom-toolbar', f' {spec.short_desc} '),
-        ])
+        frags.append(('class:bottom-toolbar', f' {spec.short_desc} '))
 
     if ctx_summary:
         frags.extend([
             ('class:bottom-toolbar.sep', '· '),
             ('class:hud-ctx', f"{ctx_summary.get('label', 'ctx --')} {ctx_summary.get('bar', '[░░░░░░░░░░]')} "),
-        ])
-
-    if busy:
-        frags.extend([
-            ('class:bottom-toolbar.sep', '· '),
-            ('class:hud-elapsed', f'◷ {elapsed:.1f}s '),
         ])
 
     if workspace_name:
@@ -220,35 +245,17 @@ def build_bottom_toolbar(
             ('class:bottom-toolbar', f'{loc} '),
         ])
 
-    if queue_count > 0:
-        frags.extend([
-            ('class:bottom-toolbar.sep', '· '),
-            ('class:busy-queue', f'{queue_count} queued '),
-        ])
-
-    frags.append(('class:bottom-toolbar.sep', '│ '))
-    if busy:
-        frags.extend([
-            ('class:bottom-toolbar.key', 'enter'),
-            ('class:bottom-toolbar', ' redirect/int · '),
-            ('class:bottom-toolbar.key', 'tab'),
-            ('class:bottom-toolbar', ' queue · '),
-            ('class:bottom-toolbar.key', 'ctrl+s'),
-            ('class:bottom-toolbar', ' steer · '),
-            ('class:bottom-toolbar.key', 'ctrl+c'),
-            ('class:bottom-toolbar', ' stop '),
-        ])
-    else:
-        frags.extend([
-            ('class:bottom-toolbar.key', 'Shift+Tab'),
-            ('class:bottom-toolbar', ' mode  '),
-            ('class:bottom-toolbar.key', '/'),
-            ('class:bottom-toolbar', ' cmds  '),
-            ('class:bottom-toolbar.key', '/models'),
-            ('class:bottom-toolbar', ' model  '),
-            ('class:bottom-toolbar.sep', '│ '),
-            ('class:bottom-toolbar', f'{provider_name} · #{session_id} '),
-        ])
+    frags.extend([
+        ('class:bottom-toolbar.sep', '│ '),
+        ('class:bottom-toolbar.key', 'Shift+Tab'),
+        ('class:bottom-toolbar', ' mode  '),
+        ('class:bottom-toolbar.key', '/'),
+        ('class:bottom-toolbar', ' cmds  '),
+        ('class:bottom-toolbar.key', '/models'),
+        ('class:bottom-toolbar', ' model  '),
+        ('class:bottom-toolbar.sep', '│ '),
+        ('class:bottom-toolbar', f'{provider_name} · #{session_id} '),
+    ])
     return frags
 
 async def main_async():
@@ -829,12 +836,7 @@ async def main_async():
 
             def _get_rprompt():
                 if runtime.is_busy:
-                    return [
-                        ('class:rprompt-key', 'Tab'),
-                        ('class:rprompt', ' queue · '),
-                        ('class:rprompt-key', 'Ctrl+S'),
-                        ('class:rprompt', ' steer '),
-                    ]
+                    return [('class:input-frame', '│')]
                 return [
                     ('class:rprompt-key', 'Shift+Tab'),
                     ('class:rprompt', ' ⇄ mode '),
@@ -852,6 +854,7 @@ async def main_async():
                     workspace_name=workspace_name,
                     git_branch=git_branch,
                     queue_count=runtime.queue_count,
+                    term_width=_term_width(),
                 )
 
             with patch_stdout(raw=True):

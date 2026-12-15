@@ -9,10 +9,10 @@ from rich.text import Text
 from .tui import _redact_activity_text
 
 # Below this many rows the frame cannot sit above the composer without being clipped
-MIN_LINES = 28
+# The reference layout fits a compact 24-row terminal while leaving room for the composer.
+MIN_LINES = 22
 MIN_WIDTH = 64
-_MAX_WIDTH = 84
-_BOX_INNER = 22
+_BOX_INNER = 6
 
 _READ = {"read_file", "list_dir", "search_files", "inspect_project", "view_image"}
 _EDIT = {"patch_file", "write_file", "append_file"}
@@ -37,10 +37,26 @@ _CAPTIONS = {
     "synth": "Piko lagi nyusun langkah berikutnya...",
     "retry": "Piko nyoba konek lagi...",
 }
-# (row, column, glyph, colour) inside the scene, clear of Piko and the box
-_STARS = ((0, 1, "✦", "#f59e0b"), (0, 24, "·", "#e5e7eb"), (1, 9, "·", "#e5e7eb"), (2, 4, "·", "#64748b"), (3, 13, "·", "#64748b"))
+# Deterministic starfield positions are expressed as a fraction of the available scene width.
+# Stars are emitted only in the empty segments around Piko and the terminal prop.
+_STAR_FIELD = (
+    (0, 0.025, "·", "#e5e7eb"), (0, 0.055, "✦", "#e5e7eb"),
+    (0, 0.140, "■", "#fbbf24"), (0, 0.265, "✦", "#f472b6"),
+    (0, 0.520, "✦", "#00ffd7"), (0, 0.760, "·", "#e5e7eb"),
+    (0, 0.940, "·", "#e5e7eb"),
+    (1, 0.070, "·", "#64748b"), (1, 0.205, "•", "#64748b"),
+    (1, 0.470, "·", "#64748b"), (1, 0.740, "·", "#a78bfa"),
+    (1, 0.960, ";", "#f472b6"),
+    (2, 0.120, "·", "#64748b"), (2, 0.340, "✦", "#00ffd7"),
+    (2, 0.640, "·", "#64748b"), (2, 0.810, "✦", "#fbbf24"),
+    (2, 0.910, "·", "#64748b"),
+    (3, 0.040, "✦", "#e5e7eb"), (3, 0.230, "·", "#64748b"),
+    (3, 0.530, ">", "#fbbf24"), (3, 0.880, "·", "#e5e7eb"),
+    (4, 0.100, "·", "#64748b"), (4, 0.330, "✦", "#a78bfa"),
+    (4, 0.720, "·", "#64748b"), (4, 0.950, ";", "#f472b6"),
+)
 _PIKO_COL = 18
-_BOX_COL = 42
+_BOX_COL = 50
 
 
 def terminal_lines() -> int:
@@ -123,6 +139,11 @@ def describe(tool: Optional[Tuple[str, Dict[str, Any]]]):
     return box, head, (detail + [("", ""), ("", "")])[:2]
 
 
+def idle_box():
+    """Small terminal prop shown while Piko is thinking without an active tool call."""
+    return [("", ""), (">_ ▌", "#38bdf8"), ("", "")]
+
+
 def _box(rows, color: str) -> List[Text]:
     out = [Text("┌" + "─" * _BOX_INNER + "┐", style=color)]
     for value, style in (rows + [("", "")] * 3)[:3]:
@@ -134,14 +155,18 @@ def _box(rows, color: str) -> List[Text]:
     return out
 
 
-def _sky_row(row: int, upto: int, used: int) -> Text:
-    """Blank sky from column `used` to `upto`, with this row's stars."""
+def _sky_row(row: int, upto: int, used: int, width: int) -> Text:
+    """Render one segment of a width-relative starfield without entering occupied regions."""
     out, col = Text(), used
-    for star_row, star_col, glyph, color in _STARS:
-        if star_row == row and col <= star_col < upto:
+    for star_row, fraction, glyph, color in _STAR_FIELD:
+        if star_row != row:
+            continue
+        star_col = max(0, min(width - 1, round((width - 1) * fraction)))
+        star_width = cell_len(glyph)
+        if col <= star_col and star_col + star_width <= upto:
             out.append(" " * (star_col - col))
             out.append(glyph, style=color)
-            col = star_col + 1
+            col = star_col + star_width
     out.append(" " * max(0, upto - col))
     return out
 
@@ -160,7 +185,7 @@ def build_frame(
 ) -> Text:
     """Assemble the framed scene. Height is fixed per state so the composer never jumps."""
     color = _COLORS.get(state, _COLORS["think"])
-    total = max(MIN_WIDTH - 2, min(width - 2, _MAX_WIDTH))
+    total = max(MIN_WIDTH - 2, width - 2)
     inner = total - 4
     out = Text(no_wrap=True, overflow="crop")
 
@@ -183,19 +208,19 @@ def build_frame(
         out.append(" │\n", style=color)
 
     pixels = sprite.split("\n")
-    box_lines = _box(box, color) if box else []
+    box_lines = _box(box or idle_box(), color)
     for i in range(5):
         line = Text()
-        line.append_text(_sky_row(i, _PIKO_COL, 0))
+        line.append_text(_sky_row(i, _PIKO_COL, 0, inner))
         if 1 <= i <= len(pixels):
             piko = pixels[i - 1].copy()
             piko.truncate(18, pad=True)
             line.append_text(piko)
         else:
             line.append(" " * 18)
-        if box_lines:
-            line.append_text(_sky_row(i, _BOX_COL, _PIKO_COL + 18))
-            line.append_text(box_lines[i])
+        line.append_text(_sky_row(i, _BOX_COL, _PIKO_COL + 18, inner))
+        line.append_text(box_lines[i])
+        line.append_text(_sky_row(i, inner, _BOX_COL + _BOX_INNER + 2, inner))
         row(line)
     row(Text("━" * inner, style=color))
 
