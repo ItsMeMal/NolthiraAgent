@@ -220,7 +220,7 @@ class BusyInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(invalidations), 1)
 
         ansi_banner = ctrl.render_busy_banner_ansi(width=92, queued_count=2)
-        self.assertIn("NOLTHIRA", ansi_banner)
+        self.assertIn("nolthira", ansi_banner)
         self.assertIn("2 queued", ansi_banner)
 
         ctx = ctrl.context_summary()

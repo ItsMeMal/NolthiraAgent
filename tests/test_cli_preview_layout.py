@@ -32,12 +32,12 @@ class PreviewLayoutTests(unittest.TestCase):
     def test_small_terminal_prop_is_present_and_compact(self):
         rendered = scene._box(scene.idle_box(), scene._COLORS["think"])
         self.assertEqual(len(rendered), 5)
-        self.assertTrue(all(cell_len(line) == 8 for line in rendered))
+        self.assertTrue(all(cell_len(line.plain) == 8 for line in rendered))
         self.assertIn(">_ ▌", rendered[2].plain)
 
     def test_starfield_scales_across_the_full_scene(self):
         sky = scene._sky_row(0, 178, 0, 178)
-        self.assertEqual(cell_len(sky), 178)
+        self.assertEqual(cell_len(sky.plain), 178)
         self.assertGreaterEqual(sky.plain.count("✦"), 2)
 
     def test_busy_prompt_has_a_separate_framed_input(self):
@@ -51,7 +51,8 @@ class PreviewLayoutTests(unittest.TestCase):
         rendered = "".join(value for _style, value in to_formatted_text(fragments))
         self.assertIn("╭", rendered)
         self.assertIn("│ ❯ ", rendered)
-        self.assertNotIn("─" * 110, rendered)
+        frame_line = next(line for line in rendered.splitlines() if line.startswith("╭"))
+        self.assertEqual(len(frame_line), 118)
 
     def test_busy_footer_closes_input_frame_then_shows_compact_hud(self):
         fragments = build_bottom_toolbar(
