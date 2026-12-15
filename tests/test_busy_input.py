@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import io
+import re
 import unittest
 
 from prompt_toolkit.formatted_text import to_formatted_text
@@ -220,8 +221,9 @@ class BusyInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(invalidations), 1)
 
         ansi_banner = ctrl.render_busy_banner_ansi(width=92, queued_count=2)
-        self.assertIn("nolthira", ansi_banner)
-        self.assertIn("2 queued", ansi_banner)
+        plain_banner = re.sub(r"\x1b\[[0-9;]*m", "", ansi_banner)  # title shimmer splits styled runs
+        self.assertIn("nolthira", plain_banner)
+        self.assertIn("2 queued", plain_banner)
 
         ctx = ctrl.context_summary()
         self.assertEqual(ctx["pct"], 15)

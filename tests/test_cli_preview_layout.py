@@ -1,3 +1,4 @@
+import re
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,11 @@ from rich.text import Text
 
 from nolthira.cli import apply_composer_frame, build_bottom_toolbar, build_prompt_fragments
 from nolthira.ui import scene
+
+
+def _plain(ansi: str) -> str:
+    """Drop ANSI colour codes: gradients and syntax colours split styled runs."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", ansi)
 
 
 class PreviewLayoutTests(unittest.TestCase):
@@ -88,22 +94,22 @@ class PreviewLayoutTests(unittest.TestCase):
             ctrl.on_tool_call("read_file", {"path": "auth/login.py"})
             ctrl.on_tool_result("read_file", "from auth import db\nrow = db.find(user)\nif not row:\n    return False", 0.05)
             read_ansi = ctrl.render_busy_banner_ansi(width=120)
-            self.assertIn("login.py", read_ansi)
-            self.assertIn("Piko lagi", read_ansi)
+            self.assertIn("login.py", _plain(read_ansi))
+            self.assertIn("Piko lagi", _plain(read_ansi))
 
             ctrl.on_tool_call("patch_file", {"path": "auth/login.py", "target": "if password == row.password:", "replacement": "if verify(password, row.pw_hash):"})
             ctrl.on_tool_result("patch_file", "Successfully patched auth/login.py", 0.04)
             edit_ansi = ctrl.render_busy_banner_ansi(width=120)
-            self.assertIn("verify(password, row.pw_hash)", edit_ansi)
+            self.assertIn("verify(password, row.pw_hash)", _plain(edit_ansi))
 
             ctrl.on_tool_call("run_command", {"command": "pytest tests/test_auth.py -q"})
             run_ansi = ctrl.render_busy_banner_ansi(width=120)
-            self.assertIn("pytest tests/test_auth.py -q", run_ansi)
-            self.assertIn("running", run_ansi)
+            self.assertIn("pytest tests/test_auth.py -q", _plain(run_ansi))
+            self.assertIn("running", _plain(run_ansi))
 
             ctrl.on_tool_result("run_command", "........ [100%]\n8 passed in 0.01s", 0.12)
             done_ansi = ctrl.render_busy_banner_ansi(width=120)
-            self.assertIn("8 passed in 0.01s", done_ansi)
+            self.assertIn("8 passed in 0.01s", _plain(done_ansi))
 
             ctrl.mark_turn_ok()
             ctrl.finish_stream()

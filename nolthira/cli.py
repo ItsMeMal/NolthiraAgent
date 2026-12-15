@@ -13,6 +13,7 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout.containers import ConditionalContainer, VSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
@@ -31,6 +32,7 @@ from .gateways import GatewayManager
 from .security import SecurityGuard
 from .updater import check_for_update, perform_update
 from .tools import create_default_registry
+from .ui import scene as _scene
 from .core import LLMClient, NolthiraAgent, BusyInputRuntime, get_mode, cycle_mode
 from .ui import (
     render_banner,
@@ -125,6 +127,30 @@ def _clip_label(text: str, max_len: int) -> str:
     return text[: max_len - 1] + "…"
 
 
+def _grad_fragments(text: str, state: str, start: float = 0.0, end: float = 1.0, bold: bool = False):
+    """Per-character gradient fragments so the composer frame matches the scene colours."""
+    n = max(1, len(text) - 1)
+    suffix = " bold" if bold else ""
+    return [(f"fg:{_scene._grad(state, start + (end - start) * i / n)}{suffix}", ch) for i, ch in enumerate(text)]
+
+
+class ComposerSession(PromptSession):
+    """PromptSession that stops reserving completion-menu rows while busy.
+
+    Otherwise the closing frame edge and status line sit ~8 rows below the input and get
+    clipped on short terminals (the busy banner is already tall).
+    """
+
+    busy_probe = None
+
+    def _get_default_buffer_control_height(self) -> Dimension:
+        probe = self.busy_probe
+        if probe is not None and probe():
+            n = max(1, self.default_buffer.document.line_count)
+            return Dimension(min=n, preferred=n, max=n)
+        return super()._get_default_buffer_control_height()
+
+
 def apply_composer_frame(session: PromptSession, get_term_width, is_busy) -> None:
     """Attach right vertical border and idle bottom frame line to PromptSession layout."""
     try:
@@ -139,7 +165,7 @@ def apply_composer_frame(session: PromptSession, get_term_width, is_busy) -> Non
             return
         cond_buf.content = VSplit([
             buf_win,
-            Window(width=1, char="│", style="class:input-frame"),
+            Window(width=1, char="│", style=lambda: f"fg:{_scene._grad(_scene.last_state, 0)}" if is_busy() else "class:input-frame"),
             Window(
                 width=lambda: max(0, get_term_width() - max(36, get_term_width() - 2)),
                 char=" ",
@@ -203,9 +229,11 @@ def build_prompt_fragments(
                 ('class:busy-queue', f'\n  ↳ Queued ({queue_count}): '),
                 ('class:workspace', f'{first_q}{more}'),
             ])
+        state = _scene.last_state
+        parts.append([('', '\n')] + _grad_fragments(frame_top, state) + [('', '\n')])
         parts.append([
-            ('class:input-frame', f'\n{frame_top}\n│ '),
-            ('class:box-bottom', '❯ '),
+            (f"fg:{_scene._grad(state, 0)}", '│ '),
+            (f"fg:{_scene._grad(state, 0.5)} bold", '❯ '),
         ])
         return merge_formatted_text(parts)
 
@@ -299,8 +327,8 @@ def build_bottom_toolbar(
     spec = get_mode(mode_id)
     if busy:
         frame_width = max(36, term_width - 2)
-        frags = [
-            ('class:input-frame', '╰' + '─' * (frame_width - 2) + '╯\n'),
+        frags = _grad_fragments('╰' + '─' * (frame_width - 2) + '╯', _scene.last_state) + [
+            ('', '\n'),
             ('class:bottom-toolbar', ' '),
             (f'class:mode-{spec.id}', f' {spec.label} '),
         ]
@@ -888,13 +916,14 @@ async def main_async():
         except Exception:
             return 100
 
-    session = PromptSession(
+    session = ComposerSession(
         history=InMemoryHistory(),
         completer=completer,
         complete_while_typing=True,
         key_bindings=prompt_kb,
         prompt_continuation=lambda _w, _l, _wc: [('class:input-frame', '│   ')],
     )
+    session.busy_probe = lambda: runtime.is_busy
     apply_composer_frame(session, _term_width, lambda: runtime.is_busy)
     session_holder.append(session)
 
