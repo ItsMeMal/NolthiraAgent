@@ -123,6 +123,11 @@ def describe(tool: Optional[Tuple[str, Dict[str, Any]]]):
     return box, head, (detail + [("", ""), ("", "")])[:2]
 
 
+def idle_box():
+    """Piko's little terminal, shown while no tool has anything to display."""
+    return [("", ""), (">_ ▌", "#38bdf8"), ("", "")]
+
+
 def _box(rows, color: str) -> List[Text]:
     out = [Text("┌" + "─" * _BOX_INNER + "┐", style=color)]
     for value, style in (rows + [("", "")] * 3)[:3]:
@@ -204,7 +209,9 @@ def build_frame(
     label.pad_left(max(0, (inner - label.cell_len) // 2))
     row(label)
 
-    out.append("├" + "─" * (total - 2) + "┤\n", style="#334155")
+    out.append("├", style=color)
+    out.append("─" * (total - 2), style="#334155")
+    out.append("┤\n", style=color)
     heading = Text()
     for value, style in head:
         heading.append(value, style=style or None)

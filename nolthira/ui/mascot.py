@@ -595,6 +595,7 @@ def build_piko_renderable(
             box, head, detail = scene.describe(tool)
         if head is None:
             head = [(f"{spin} ", "#00ffd7"), (message, "bold")]
+        box = box or scene.idle_box()
         meta = f"{spec.icon} {spec.label} · {model_short}"
         if queued_count > 0:
             meta += f" · {queued_count} queued"
