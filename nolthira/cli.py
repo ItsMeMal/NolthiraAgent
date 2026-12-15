@@ -797,6 +797,7 @@ async def main_async():
             git_branch = _detect_git_branch(config.ROOT_DIR)
             ui_controller.workspace_name = workspace_name
             ui_controller.git_branch = git_branch
+            ui_controller.root_dir = config.ROOT_DIR
             prov_name = ProviderManager.detect_active_provider(config.API_BASE).name.split("(")[0].strip()
 
             def _term_width() -> int:

@@ -71,6 +71,46 @@ class PreviewLayoutTests(unittest.TestCase):
         self.assertIn("ctx 12%", rendered)
         self.assertNotIn("ctrl+s", rendered.lower())
 
+    def test_expanded_preview_box_renders_read_scroll_diff_and_run_output(self):
+        from nolthira.ui.controller import AgentUIController
+        from rich.console import Console
+        import io
+
+        buf = io.StringIO()
+        ctrl = AgentUIController(
+            model_name="deepseek-v4.1-flash",
+            console_instance=Console(file=buf, width=120, legacy_windows=False),
+            composer_mode=True,
+        )
+        with patch("nolthira.ui.scene.terminal_lines", return_value=30):
+            ctrl.on_tool_call("read_file", {"path": "auth/login.py"})
+            ctrl.on_tool_result("read_file", "from auth import db\nrow = db.find(user)\nif not row:\n    return False", 0.05)
+            read_ansi = ctrl.render_busy_banner_ansi(width=120)
+            self.assertIn("login.py", read_ansi)
+            self.assertIn("Piko lagi", read_ansi)
+
+            ctrl.on_tool_call("patch_file", {"path": "auth/login.py", "target": "if password == row.password:", "replacement": "if verify(password, row.pw_hash):"})
+            ctrl.on_tool_result("patch_file", "Successfully patched auth/login.py", 0.04)
+            edit_ansi = ctrl.render_busy_banner_ansi(width=120)
+            self.assertIn("verify(password, row.pw_hash)", edit_ansi)
+
+            ctrl.on_tool_call("run_command", {"command": "pytest tests/test_auth.py -q"})
+            run_ansi = ctrl.render_busy_banner_ansi(width=120)
+            self.assertIn("pytest tests/test_auth.py -q", run_ansi)
+            self.assertIn("running", run_ansi)
+
+            ctrl.on_tool_result("run_command", "........ [100%]\n8 passed in 0.01s", 0.12)
+            done_ansi = ctrl.render_busy_banner_ansi(width=120)
+            self.assertIn("8 passed in 0.01s", done_ansi)
+
+            ctrl.mark_turn_ok()
+            ctrl.finish_stream()
+            out_txt = buf.getvalue()
+            self.assertIn("Beres!", out_txt)
+            self.assertIn("✓ baca", out_txt)
+            self.assertIn("✓ edit", out_txt)
+            self.assertIn("✓ command", out_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

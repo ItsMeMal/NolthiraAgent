@@ -410,9 +410,9 @@ def _pose_to_text(pose: List[str], cmap: Dict[str, Optional[str]]) -> Text:
 
 
 def render_done_sprite() -> Text:
-    """Piko smiling with closed eyes, for the card printed after a turn."""
+    """Piko jumping happily with sparkles for the completion card after a turn."""
     _, cmap = _select_pose_and_palette(0, 0.0, "think")
-    return _pose_to_text(_POSE_HAPPY_BLINK, cmap)
+    return _pose_to_text(_POSE_JUMP_HIGH, cmap)
 
 
 # ---------------------------------------------------------------------------
@@ -538,6 +538,8 @@ def build_piko_renderable(
     tool=None,
     workspace: str = "",
     branch: str = "",
+    tool_result: str = "",
+    root_dir=None,
 ):
     """Build the unified multi-color Pixel Sprite + live telemetry grid for Rich Live."""
     msg_low = (message or "").lower()
@@ -592,16 +594,22 @@ def build_piko_renderable(
         box = head = None
         detail = [("", ""), ("", "")]
         if tool and mode_kind in ("tool", "synth"):
-            box, head, detail = scene.describe(tool)
+            box, head, detail = scene.describe(
+                tool,
+                tool_result=tool_result,
+                frame_idx=frame_idx,
+                workspace_root=root_dir,
+            )
         if head is None:
             head = [(f"{spin} ", "#00ffd7"), (message, "bold")]
-        meta = f"{spec.icon} {spec.label} · {model_short}"
+        meta_parts = [f"◈ {spec.label}", model_short]
         if queued_count > 0:
-            meta += f" · {queued_count} queued"
-        meta += f" · {busy_hint or 'Esc / Ctrl+C to interrupt'}"
+            meta_parts.append(f"{queued_count} queued")
+        meta_parts.append(busy_hint or "Esc / Ctrl+C to interrupt")
+        meta = " · ".join(meta_parts)
         return scene.build_frame(
             state, mascot, width, scene.caption_for(state, elapsed), head, detail,
-            box=box, workspace=workspace, branch=branch, meta=meta,
+            box=box, workspace=workspace, branch=branch, meta=meta, frame_idx=frame_idx,
         )
     if len(model_short) > 28:
         model_short = model_short[:25] + "..."
