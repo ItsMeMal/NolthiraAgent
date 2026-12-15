@@ -703,6 +703,7 @@ async def main_async():
         ui_controller=ui_controller,
         on_ui_update=_invalidate_app,
         on_notice=lambda msg: console.print(msg),
+        on_turn_complete=lambda _prompt: ui_controller.mark_turn_ok(),
     )
 
     @prompt_kb.add("s-tab")
@@ -787,6 +788,8 @@ async def main_async():
         try:
             session.is_password = False
             git_branch = _detect_git_branch(config.ROOT_DIR)
+            ui_controller.workspace_name = workspace_name
+            ui_controller.git_branch = git_branch
             prov_name = ProviderManager.detect_active_provider(config.API_BASE).name.split("(")[0].strip()
 
             def _term_width() -> int:

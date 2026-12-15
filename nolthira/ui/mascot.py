@@ -16,7 +16,7 @@ from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 
-from . import chibi
+from . import chibi, scene
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +381,10 @@ def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> 
 def render_pixel_sprite_text(frame_idx: int, elapsed: float, mode_kind: str) -> Text:
     """Render an 18x8 pixel sprite cleanly as 4 lines of Rich True-Color half-blocks."""
     pose, cmap = _select_pose_and_palette(frame_idx, elapsed, mode_kind)
+    return _pose_to_text(pose, cmap)
+
+
+def _pose_to_text(pose: List[str], cmap: Dict[str, Optional[str]]) -> Text:
     width = len(pose[0])
     out = Text()
 
@@ -403,6 +407,12 @@ def render_pixel_sprite_text(frame_idx: int, elapsed: float, mode_kind: str) -> 
         if row_pair + 2 < len(pose):
             out.append("\n")
     return out
+
+
+def render_done_sprite() -> Text:
+    """Piko smiling with closed eyes, for the card printed after a turn."""
+    _, cmap = _select_pose_and_palette(0, 0.0, "think")
+    return _pose_to_text(_POSE_HAPPY_BLINK, cmap)
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +535,9 @@ def build_piko_renderable(
     protocol_override: Optional[str] = None,
     queued_count: int = 0,
     busy_hint: str = "",
+    tool=None,
+    workspace: str = "",
+    branch: str = "",
 ):
     """Build the unified multi-color Pixel Sprite + live telemetry grid for Rich Live."""
     msg_low = (message or "").lower()
@@ -566,6 +579,30 @@ def build_piko_renderable(
     mascot = render_pixel_sprite_text(frame_idx, elapsed, mode_kind)
 
     model_short = (model_name.split("/")[-1] if "/" in model_name else model_name) or "nolthira"
+    chibi_on = chibi.chibi_selected() and chibi.chibi_fits(width)
+    if not chibi_on and scene.fits(width):
+        from ..core.modes import get_mode
+        spec = get_mode(mode_id)
+        # While synthesizing, keep showing what the last tool did
+        state = mode_kind
+        if mode_kind == "tool" and tool:
+            state = scene.tool_kind(tool[0])
+        elif mode_kind == "tool":
+            state = "think"
+        box = head = None
+        detail = [("", ""), ("", "")]
+        if tool and mode_kind in ("tool", "synth"):
+            box, head, detail = scene.describe(tool)
+        if head is None:
+            head = [(f"{spin} ", "#00ffd7"), (message, "bold")]
+        meta = f"{spec.icon} {spec.label} · {model_short}"
+        if queued_count > 0:
+            meta += f" · {queued_count} queued"
+        meta += f" · {busy_hint or 'Esc / Ctrl+C to interrupt'}"
+        return scene.build_frame(
+            state, mascot, width, scene.caption_for(state, elapsed), head, detail,
+            box=box, workspace=workspace, branch=branch, meta=meta,
+        )
     if len(model_short) > 28:
         model_short = model_short[:25] + "..."
 
