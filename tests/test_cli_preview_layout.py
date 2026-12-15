@@ -73,16 +73,18 @@ class PreviewLayoutTests(unittest.TestCase):
 
     def test_expanded_preview_box_renders_read_scroll_diff_and_run_output(self):
         from nolthira.ui.controller import AgentUIController
+        from nolthira.ui import tui
         from rich.console import Console
         import io
 
         buf = io.StringIO()
+        test_con = Console(file=buf, width=120, legacy_windows=False)
         ctrl = AgentUIController(
             model_name="deepseek-v4.1-flash",
-            console_instance=Console(file=buf, width=120, legacy_windows=False),
+            console_instance=test_con,
             composer_mode=True,
         )
-        with patch("nolthira.ui.scene.terminal_lines", return_value=30):
+        with patch.object(tui, "console", test_con), patch("nolthira.ui.scene.terminal_lines", return_value=30):
             ctrl.on_tool_call("read_file", {"path": "auth/login.py"})
             ctrl.on_tool_result("read_file", "from auth import db\nrow = db.find(user)\nif not row:\n    return False", 0.05)
             read_ansi = ctrl.render_busy_banner_ansi(width=120)

@@ -231,10 +231,10 @@ async def check_for_update(force: bool = False) -> Optional[Dict[str, Any]]:
 
 
 async def perform_update(console: Any) -> bool:
-    """Fast-forward the engine checkout and refresh its Python dependencies."""
-    engine_dir = config.NOLTHIRA_HOME / "engine"
-    if not (engine_dir / ".git").exists():
-        engine_dir = config.CODEBASE_DIR
+    """Fast-forward the engine checkout (or reset clean managed engine if diverged) and refresh dependencies."""
+    managed_dir = config.NOLTHIRA_HOME / "engine"
+    is_managed_engine = (managed_dir / ".git").exists()
+    engine_dir = managed_dir if is_managed_engine else config.CODEBASE_DIR
 
     if not (engine_dir / ".git").exists():
         console.print(
@@ -282,8 +282,24 @@ async def perform_update(console: Any) -> bool:
             check=False,
         )
         if pull.returncode != 0:
-            console.print(f"  [bold red]Fast-forward update failed:[/bold red] {pull.stderr.strip()}")
-            return False
+            if is_managed_engine:
+                prev_sha = (get_local_commit(engine_dir) or "unknown")[:7]
+                console.print(
+                    f"  [yellow]Managed engine branch diverged from origin/main (was {prev_sha}); syncing cleanly...[/yellow]"
+                )
+                reset = subprocess.run(
+                    ["git", "-C", str(engine_dir), "reset", "--hard", "FETCH_HEAD"],
+                    capture_output=True,
+                    text=True,
+                    timeout=45.0,
+                    check=False,
+                )
+                if reset.returncode != 0:
+                    console.print(f"  [bold red]Managed engine reset failed:[/bold red] {reset.stderr.strip()}")
+                    return False
+            else:
+                console.print(f"  [bold red]Fast-forward update failed:[/bold red] {pull.stderr.strip()}")
+                return False
         console.print("  [bold #22c55e]✔[/bold #22c55e] Git repository updated successfully.")
 
     except (OSError, subprocess.SubprocessError) as exc:

@@ -174,5 +174,63 @@ class UpdateCheckErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("up to date", rendered.lower())
 
 
+class PerformUpdateDivergenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_engine_recovers_cleanly_from_diverging_branches(self):
+        import io
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote = root / "remote.git"
+            home = root / ".nolthira"
+            engine = home / "engine"
+
+            def _git(*args, cwd=None):
+                res = subprocess.run(
+                    ["git", *args],
+                    cwd=str(cwd) if cwd else None,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init", "--bare", str(remote))
+            seed = root / "seed"
+            _git("clone", str(remote), str(seed))
+            _git("config", "user.email", "ci@example.com", cwd=seed)
+            _git("config", "user.name", "CI", cwd=seed)
+            (seed / "README.md").write_text("v1\n", encoding="utf-8")
+            _git("add", "README.md", cwd=seed)
+            _git("commit", "-m", "v1", cwd=seed)
+            _git("branch", "-M", "main", cwd=seed)
+            _git("push", "-u", "origin", "main", cwd=seed)
+            _git("symbolic-ref", "HEAD", "refs/heads/main", cwd=remote)
+
+            # Install managed engine checkout and diverge it with an extra local commit
+            home.mkdir(parents=True, exist_ok=True)
+            _git("clone", str(remote), str(engine))
+            _git("config", "user.email", "ci@example.com", cwd=engine)
+            _git("config", "user.name", "CI", cwd=engine)
+            (engine / "README.md").write_text("local diverged\n", encoding="utf-8")
+            _git("commit", "-am", "diverged local", cwd=engine)
+
+            # Advance upstream main on another branch
+            (seed / "README.md").write_text("v2 upstream\n", encoding="utf-8")
+            _git("commit", "-am", "v2 upstream", cwd=seed)
+            _git("push", "origin", "main", cwd=seed)
+            upstream_sha = _git("rev-parse", "HEAD", cwd=seed)
+
+            con = Console(file=io.StringIO(), width=100, force_terminal=False)
+            with patch.object(updater.config, "NOLTHIRA_HOME", home), patch.object(
+                updater.config, "CODEBASE_DIR", engine
+            ):
+                ok = await updater.perform_update(con)
+
+            self.assertTrue(ok)
+            self.assertEqual(_git("rev-parse", "HEAD", cwd=engine), upstream_sha)
+            self.assertEqual((engine / "README.md").read_text(encoding="utf-8"), "v2 upstream\n")
+
+
 if __name__ == "__main__":
     unittest.main()
