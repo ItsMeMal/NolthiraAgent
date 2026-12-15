@@ -11,8 +11,11 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, merge_formatted_text
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout.containers import ConditionalContainer, VSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 
 from .config import config
 from .toolsets import ToolsetManager, ToolsetConfigError
@@ -114,6 +117,54 @@ def build_busy_placeholder(busy: bool, queue_count: int = 0):
     return [('class:placeholder', 'Ask anything, or type / for commands...')]
 
 
+def _clip_label(text: str, max_len: int) -> str:
+    if len(text) <= max_len:
+        return text
+    if max_len <= 1:
+        return text[:max_len]
+    return text[: max_len - 1] + "…"
+
+
+def apply_composer_frame(session: PromptSession, get_term_width, is_busy) -> None:
+    """Attach right vertical border and idle bottom frame line to PromptSession layout."""
+    try:
+        top_container = session.layout.container.children[0]
+        float_container = getattr(top_container, "alternative_content", None)
+        hsplit = getattr(float_container, "content", None)
+        if not hasattr(hsplit, "children") or len(hsplit.children) < 2:
+            return
+        cond_buf = hsplit.children[1]
+        buf_win = getattr(cond_buf, "content", None)
+        if buf_win is None:
+            return
+        cond_buf.content = VSplit([
+            buf_win,
+            Window(width=1, char="│", style="class:input-frame"),
+            Window(
+                width=lambda: max(0, get_term_width() - max(36, get_term_width() - 2)),
+                char=" ",
+            ),
+        ])
+        hsplit.children.append(
+            ConditionalContainer(
+                Window(
+                    FormattedTextControl(
+                        lambda: [
+                            (
+                                "class:input-frame",
+                                "╰" + "─" * (max(36, get_term_width() - 2) - 2) + "╯",
+                            )
+                        ]
+                    ),
+                    height=1,
+                ),
+                filter=~Condition(is_busy),
+            )
+        )
+    except Exception:
+        pass
+
+
 def build_prompt_fragments(
     model_name: str,
     mode_id: str,
@@ -126,7 +177,7 @@ def build_prompt_fragments(
     queue_preview: list | None = None,
     term_width: int = 100,
 ):
-    """Build sleek cyberpunk prompt header fragments (idle header OR live Piko busy composer)."""
+    """Build sleek cyberpunk prompt header fragments (framed idle composer OR live Piko busy composer)."""
     spec = get_mode(mode_id)
     model_short = model_name.split("/")[-1] if "/" in model_name else model_name
 
@@ -158,25 +209,75 @@ def build_prompt_fragments(
         ])
         return merge_formatted_text(parts)
 
-    frags = [
-        ('class:box-top', '╭─ '),
-        ('class:app-name', '◈ nolthira'),
-        ('class:dim', ' · '),
-        (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
-        ('class:dim', ' · '),
-        ('class:model-badge', model_short),
-    ]
-    if workspace_name:
-        frags.extend([
+    frame_width = max(36, term_width - 2)
+    ws_label = workspace_name
+    br_label = git_branch
+    m_label = model_short
+
+    def _assemble_left(m_txt: str, ws_txt: str, br_txt: str):
+        items = [
+            ('class:input-frame', '╭─ '),
+            ('class:app-name', '◈ nolthira'),
             ('class:dim', ' · '),
-            ('class:workspace', f'⌂ {workspace_name}'),
-        ])
-    if git_branch:
-        frags.extend([
-            ('class:dim', ' '),
-            ('class:git-branch', f'({git_branch})'),
-        ])
-    frags.append(('class:box-bottom', '\n╰─❯ '))
+            (f'class:mode-{spec.id}', f' {spec.icon} {spec.label} '),
+            ('class:dim', ' · '),
+            ('class:model-badge', m_txt),
+        ]
+        if ws_txt:
+            items.extend([
+                ('class:dim', ' · '),
+                ('class:workspace', f'⌂ {ws_txt}'),
+            ])
+        if br_txt:
+            items.extend([
+                ('class:dim', ' '),
+                ('class:git-branch', f'({br_txt})'),
+            ])
+        return items
+
+    def _frags_width(items) -> int:
+        return sum(get_cwidth(txt) for _, txt in items)
+
+    left_frags = _assemble_left(m_label, ws_label, br_label)
+    if _frags_width(left_frags) + 3 > frame_width:
+        if br_label:
+            br_label = _clip_label(br_label, 12)
+            left_frags = _assemble_left(m_label, ws_label, br_label)
+        if _frags_width(left_frags) + 3 > frame_width and ws_label:
+            ws_label = _clip_label(ws_label, 14)
+            left_frags = _assemble_left(m_label, ws_label, br_label)
+        if _frags_width(left_frags) + 3 > frame_width:
+            br_label = ""
+            left_frags = _assemble_left(m_label, ws_label, br_label)
+        if _frags_width(left_frags) + 3 > frame_width:
+            ws_label = ""
+            left_frags = _assemble_left(m_label, ws_label, br_label)
+        if _frags_width(left_frags) + 3 > frame_width:
+            avail = max(4, frame_width - 3 - _frags_width(_assemble_left("", "", "")))
+            m_label = _clip_label(m_label, avail)
+            left_frags = _assemble_left(m_label, "", "")
+
+    left_w = _frags_width(left_frags)
+    right_hint = [
+        ('class:rprompt-key', 'Shift+Tab'),
+        ('class:rprompt', ' ⇄ mode'),
+    ]
+    right_w = _frags_width(right_hint)
+
+    frags = list(left_frags)
+    if left_w + right_w + 5 <= frame_width:
+        fill = frame_width - left_w - right_w - 5
+        frags.append(('class:input-frame', ' ' + '─' * fill + ' '))
+        frags.extend(right_hint)
+        frags.append(('class:input-frame', ' ─╮'))
+    else:
+        fill = max(1, frame_width - left_w - 2)
+        frags.append(('class:input-frame', ' ' + '─' * fill + '╮'))
+
+    frags.extend([
+        ('class:input-frame', '\n│ '),
+        ('class:box-bottom', '❯ '),
+    ])
     return frags
 
 
@@ -781,12 +882,20 @@ async def main_async():
         asyncio.create_task(runtime.interrupt(reason="interrupt"))
         event.app.invalidate()
 
+    def _term_width() -> int:
+        try:
+            return shutil.get_terminal_size((100, 30)).columns
+        except Exception:
+            return 100
+
     session = PromptSession(
         history=InMemoryHistory(),
         completer=completer,
         complete_while_typing=True,
         key_bindings=prompt_kb,
+        prompt_continuation=lambda _w, _l, _wc: [('class:input-frame', '│   ')],
     )
+    apply_composer_frame(session, _term_width, lambda: runtime.is_busy)
     session_holder.append(session)
 
     workspace_name = config.ROOT_DIR.name
@@ -800,15 +909,9 @@ async def main_async():
             ui_controller.root_dir = config.ROOT_DIR
             prov_name = ProviderManager.detect_active_provider(config.API_BASE).name.split("(")[0].strip()
 
-            def _term_width() -> int:
-                try:
-                    return shutil.get_terminal_size((100, 30)).columns
-                except Exception:
-                    return 100
-
             def _get_prompt():
+                w = _term_width()
                 if runtime.is_busy:
-                    w = _term_width()
                     busy_ansi = ui_controller.render_busy_banner_ansi(
                         width=w,
                         queued_count=runtime.queue_count,
@@ -830,18 +933,14 @@ async def main_async():
                     mode_id=agent.mode,
                     workspace_name=workspace_name,
                     git_branch=git_branch,
+                    term_width=w,
                 )
 
             def _get_placeholder():
                 return build_busy_placeholder(runtime.is_busy, runtime.queue_count)
 
             def _get_rprompt():
-                if runtime.is_busy:
-                    return [('class:input-frame', '│')]
-                return [
-                    ('class:rprompt-key', 'Shift+Tab'),
-                    ('class:rprompt', ' ⇄ mode '),
-                ]
+                return []
 
             def _get_toolbar():
                 return build_bottom_toolbar(

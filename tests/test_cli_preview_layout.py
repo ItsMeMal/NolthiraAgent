@@ -5,7 +5,7 @@ from prompt_toolkit.formatted_text import to_formatted_text
 from rich.cells import cell_len
 from rich.text import Text
 
-from nolthira.cli import build_bottom_toolbar, build_prompt_fragments
+from nolthira.cli import apply_composer_frame, build_bottom_toolbar, build_prompt_fragments
 from nolthira.ui import scene
 
 
@@ -112,6 +112,88 @@ class PreviewLayoutTests(unittest.TestCase):
             self.assertIn("✓ baca", out_txt)
             self.assertIn("✓ edit", out_txt)
             self.assertIn("✓ command", out_txt)
+
+    def test_idle_prompt_has_full_top_frame_and_narrow_clipping(self):
+        wide = "".join(
+            value
+            for _style, value in to_formatted_text(
+                build_prompt_fragments(
+                    "glm-5.3-flash-free",
+                    "auto",
+                    "Mallss",
+                    "master",
+                    busy=False,
+                    term_width=120,
+                )
+            )
+        )
+        top_wide = wide.splitlines()[0]
+        self.assertTrue(top_wide.startswith("╭─ "))
+        self.assertTrue(top_wide.endswith("─╮"))
+        self.assertIn("Shift+Tab ⇄ mode", top_wide)
+        self.assertEqual(cell_len(top_wide), 118)
+        self.assertEqual(wide.splitlines()[1], "│ ❯ ")
+
+        narrow = "".join(
+            value
+            for _style, value in to_formatted_text(
+                build_prompt_fragments(
+                    "very-long-model-name-for-testing",
+                    "auto",
+                    "very-long-workspace-folder",
+                    "feature/very-long-branch-name",
+                    busy=False,
+                    term_width=52,
+                )
+            )
+        )
+        top_narrow = narrow.splitlines()[0]
+        self.assertTrue(top_narrow.startswith("╭─ "))
+        self.assertTrue(top_narrow.endswith("╮"))
+        self.assertEqual(cell_len(top_narrow), 50)
+        self.assertEqual(narrow.splitlines()[1], "│ ❯ ")
+
+    def test_apply_composer_frame_renders_four_sided_box(self):
+        import asyncio
+        import io
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.data_structures import Size
+        from prompt_toolkit.input.defaults import create_pipe_input
+        from prompt_toolkit.output.vt100 import Vt100_Output
+
+        async def _run():
+            buf = io.StringIO()
+            out = Vt100_Output(buf, lambda: Size(rows=24, columns=100))
+            with create_pipe_input() as inp:
+                sess = PromptSession(
+                    input=inp,
+                    output=out,
+                    prompt_continuation=lambda _w, _l, _wc: [("class:input-frame", "│   ")],
+                )
+                apply_composer_frame(sess, lambda: 100, lambda: False)
+
+                async def _send():
+                    await asyncio.sleep(0.05)
+                    inp.send_text("tes bingkai\r")
+
+                asyncio.create_task(_send())
+                frags = build_prompt_fragments(
+                    "glm-5.3-flash-free",
+                    "auto",
+                    "Mallss",
+                    "master",
+                    busy=False,
+                    term_width=100,
+                )
+                await sess.prompt_async(frags, placeholder="Ask anything, or type / for commands...")
+            return buf.getvalue()
+
+        rendered = asyncio.run(_run())
+        self.assertIn("╭─ ", rendered)
+        self.assertIn(" ─╮", rendered)
+        self.assertIn("│ ❯ ", rendered)
+        self.assertIn("│", rendered)
+        self.assertIn("╰" + "─" * 96 + "╯", rendered)
 
 
 if __name__ == "__main__":
