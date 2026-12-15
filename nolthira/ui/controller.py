@@ -8,6 +8,8 @@ from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
 
+from . import scene
+from .mascot import render_done_sprite
 from .tui import (
     build_nolthira_mascot_renderable,
     render_tool_call,
@@ -52,6 +54,12 @@ class AgentUIController:
         self._stream_buf = ""
         self._last_flush_ts = 0.0
         self.token_usage: Dict[str, Any] = {}
+        self.workspace_name = ""
+        self.git_branch = ""
+        self._last_tool = None
+        self._edited: list = []
+        self._tool_count = 0
+        self._turn_ok = False
 
     def _notify_ui(self):
         if self.on_state_change:
@@ -73,6 +81,7 @@ class AgentUIController:
         return max(0.0, time.perf_counter() - self._turn_start_time)
 
     def reset_turn_clock(self):
+        self._last_tool = None
         self._turn_start_time = time.perf_counter()
 
     def on_usage(self, usage: Dict[str, Any]):
@@ -112,6 +121,9 @@ class AgentUIController:
             mode_id=self.mode_id,
             queued_count=queued_count,
             busy_hint=busy_hint,
+            tool=self._last_tool,
+            workspace=self.workspace_name,
+            branch=self.git_branch,
         )
 
     def render_busy_banner_ansi(self, width: int = 100, queued_count: int = 0, busy_hint: str = "") -> str:
@@ -316,6 +328,11 @@ class AgentUIController:
             self.stream_started = False
 
         render_tool_call(tool_name, arguments)
+        self._last_tool = (tool_name, arguments)
+        self._tool_count += 1
+        path = arguments.get("path") if isinstance(arguments, dict) else None
+        if scene.tool_kind(tool_name) == "edit" and path and str(path) not in self._edited:
+            self._edited.append(str(path))
         self.start_thinking(f"Executing {tool_name}...")
 
     def on_tool_result(self, tool_name: str, result: str, elapsed: float = 0.0):
@@ -333,6 +350,27 @@ class AgentUIController:
         """Update the animated Nolthira Mascot when retrying a transient API error."""
         self.start_thinking(f"API retry {attempt}/{max_retries} ({err_summary})...")
 
+    def mark_turn_ok(self):
+        """The agent run completed (not interrupted, no error): finish_stream may celebrate."""
+        self._turn_ok = True
+
+    def _print_done_card(self):
+        width = getattr(self.console, "width", 100) or 100
+        if not scene.fits(width):
+            return
+        seconds = max(0.0, time.perf_counter() - self._turn_start_time) if self._turn_start_time > 0 else 0.0
+        files = ", ".join(p.replace("\\", "/").split("/")[-1] for p in self._edited[:3])
+        if len(self._edited) > 3:
+            files += f" (+{len(self._edited) - 3})"
+        detail = [(f"└ diubah: {files}" if files else "", "#64748b")]
+        # Frame 0 of a happy blink: a still picture for the scrollback
+        card = scene.build_frame(
+            "done", render_done_sprite(), width, "Beres!",
+            [(f"✔ {self._tool_count} aksi · {seconds:.1f}s", "#22c55e")], detail,
+            workspace=self.workspace_name, branch=self.git_branch,
+        )
+        self.console.print(card)
+
     def finish_stream(self):
         """Conclude the turn, stop all spinners, and ensure clean terminal spacing."""
         self.stop_status()
@@ -344,6 +382,12 @@ class AgentUIController:
             self.stream_started = False
         elif not self.has_content:
             self.console.print()
+        if self._turn_ok and self._tool_count and not scene.chibi_on(getattr(self.console, "width", 100)):
+            self._print_done_card()
+        self._turn_ok = False
+        self._tool_count = 0
+        self._edited = []
+        self._last_tool = None
         self.has_content = False
         self.header_printed = False
         self._turn_start_time = 0.0

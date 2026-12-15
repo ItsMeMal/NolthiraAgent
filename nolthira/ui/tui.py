@@ -199,6 +199,9 @@ def build_nolthira_mascot_renderable(
     mode_id: str = "auto",
     queued_count: int = 0,
     busy_hint: str = "",
+    tool=None,
+    workspace: str = "",
+    branch: str = "",
 ):
     """Render Piko True-Color Pixel Sprite + live telemetry widget for Rich Live or composer header."""
     from .mascot import build_piko_renderable
@@ -211,6 +214,9 @@ def build_nolthira_mascot_renderable(
         mode_id=mode_id,
         queued_count=queued_count,
         busy_hint=busy_hint,
+        tool=tool,
+        workspace=workspace,
+        branch=branch,
     )
 
 _ACTIVITY_SECRET_LITERAL_RE = re.compile(
