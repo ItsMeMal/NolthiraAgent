@@ -331,6 +331,11 @@ def _add_sparkles(pose: List[str], frame_idx: int) -> List[str]:
     return ["".join(r) for r in rows]
 
 
+# Piko keeps its teal colours in every working state; only the scene around it changes colour.
+for _k in ("tool", "synth"):
+    _THEME_PALETTES[_k] = _THEME_PALETTES["think"]
+
+
 def _select_pose_and_palette(frame_idx: int, elapsed: float, mode_kind: str) -> Tuple[List[str], Dict[str, Optional[str]]]:
     # Duration-reactive evolution so long runs (>20s) switch choreography smoothly
     if mode_kind == "tool":

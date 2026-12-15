@@ -1,5 +1,6 @@
 """Framed "night shift" scene: Piko, live code/diff/command preview box, gradient floor, and done card."""
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -49,6 +50,66 @@ _CAPTIONS = {
     "retry": "Piko nyoba konek lagi...",
 }
 _SPINNERS = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+# Border / prompt gradients (A -> B -> A so the loop closes seamlessly) and travelling comet lights.
+_GRAD = {
+    "think": ("#818cf8", "#22d3ee"), "read": ("#38bdf8", "#34d399"),
+    "edit": ("#f59e0b", "#f472b6"), "run": ("#f472b6", "#a78bfa"),
+    "tool": ("#38bdf8", "#c084fc"), "synth": ("#c084fc", "#38bdf8"),
+    "retry": ("#fb7185", "#f59e0b"), "done": ("#22c55e", "#22d3ee"),
+}
+_COMET = 22
+_KEYWORDS = {
+    "def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "in", "not",
+    "and", "or", "is", "None", "True", "False", "try", "except", "with", "raise", "pass", "lambda",
+    "const", "let", "var", "function", "async", "await", "yield", "assert",
+}
+_TOKEN_RE = re.compile(r"""("[^"]*"|'[^']*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|(.)""")
+
+# Last scene state drawn; the composer reads it so the input box matches the scene colours.
+last_state = "think"
+
+
+def _mix(a: str, b: str, t: float) -> str:
+    t = max(0.0, min(1.0, t))
+    ar, ag, ab = int(a[1:3], 16), int(a[3:5], 16), int(a[5:7], 16)
+    br, bg, bb = int(b[1:3], 16), int(b[3:5], 16), int(b[5:7], 16)
+    return "#%02x%02x%02x" % (round(ar + (br - ar) * t), round(ag + (bg - ag) * t), round(ab + (bb - ab) * t))
+
+
+def _grad(state: str, t: float) -> str:
+    a, b = _GRAD.get(state, _GRAD["think"])
+    t = t % 1.0 if t > 1.0 else max(0.0, t)
+    return _mix(a, b, 1 - abs(2 * t - 1))
+
+
+def _highlight(value: str, width: int) -> Text:
+    """Tiny syntax colouring for code lines shown in the side box."""
+    out = Text()
+    for m in _TOKEN_RE.finditer(_clip(value, width)):
+        string, num, word, space, other = m.groups()
+        if string:
+            out.append(string, style="#86efac")
+        elif num:
+            out.append(num, style="#fb923c")
+        elif word:
+            if word in _KEYWORDS:
+                out.append(word, style="#c084fc bold")
+            else:
+                out.append(word, style="#fde68a" if word[0].isupper() else "#7dd3fc")
+        elif space:
+            out.append(space)
+        else:
+            out.append(other, style="#94a3b8")
+    return out
+
+
+def _typed(text: str, frame_idx: int) -> str:
+    """Typewriter reveal for freshly written lines (loops every 40 frames, with a blinking cursor)."""
+    n = (frame_idx % 40) * 2
+    if n >= len(text):
+        return text
+    return text[:n] + ("▌" if (frame_idx // 2) % 2 == 0 else " ")
 
 # Deterministic starfield & subtle code particles expressed as fractions of scene width.
 # Particles drift subtly with frame_idx without entering Piko or the preview box.
@@ -166,7 +227,7 @@ def describe(
         box = [
             (short, "#e5e7eb bold"),
             ("- " + (old[0].strip() if old else ""), "#f87171"),
-            ("+ " + (new[0].strip() if new else ""), "#22c55e"),
+            (_typed("+ " + (new[0].strip() if new else ""), frame_idx), "#22c55e"),
         ]
         head = [("▶ Edit ", color), (path, "bold"), (f"  +{len(new)}", "#22c55e"), (f" -{len(old)}", "#f87171")]
         detail = [
@@ -178,7 +239,10 @@ def describe(
         verb = "Write" if name == "write_file" else "Append"
         scroll = (frame_idx // 3) % max(1, len(new) - 1) if len(new) > 2 else 0
         vis = new[scroll: scroll + 2]
-        box = [(short, "#e5e7eb bold")] + [("+ " + line.strip(), "#22c55e") for line in vis]
+        box = [(short, "#e5e7eb bold")] + [
+            (_typed("+ " + line.strip(), frame_idx) if i == len(vis) - 1 else "+ " + line.strip(), "#22c55e")
+            for i, line in enumerate(vis)
+        ]
         head = [(f"▶ {verb} ", color), (path, "bold"), (f"  +{len(new)}", "#22c55e")]
         detail = [("+ " + line.strip(), "#22c55e") for line in new[:2]]
     elif kind == "read":
@@ -191,7 +255,7 @@ def describe(
         if snippet:
             scroll = (frame_idx // 3) % max(1, len(snippet) - 1) if len(snippet) > 2 else 0
             vis = snippet[scroll: scroll + 2]
-            box = [(short, "#e5e7eb bold")] + [("  " + ln.strip(), "#cbd5e1") for ln in vis]
+            box = [(short, "#e5e7eb bold")] + [(("code", "  " + ln.strip()), "") for ln in vis]
             detail = [("└ " + ln.strip(), "#94a3b8") for ln in snippet[:2]]
         else:
             box = [(short, "#e5e7eb bold"), ("━━━━━━━━━━━━━━", "#64748b"), ("━━━━━━━━━", color)]
@@ -202,6 +266,7 @@ def describe(
         head = [(f"▶ {'Read' if name == 'read_file' else name} ", color), (target, "bold"), (line_hint, "#64748b")]
     elif kind == "run":
         command = _clean(args.get("command") or args.get("action") or name)
+        res_lines = [re.sub(r"\s{2,}", " ", ln).strip() for ln in res_lines]  # pytest pads its progress line
         if res_lines:
             last_out = res_lines[-1]
             dots_line = res_lines[0] if len(res_lines) > 1 else "........ [100%]"
@@ -236,7 +301,12 @@ def _box(rows, color: str, box_inner: int = _BOX_INNER) -> List[Text]:
     out = [Text("┌" + "─" * w + "┐", style=color)]
     for value, style in (rows + [("", "")] * 3)[:3]:
         line = Text("│ ", style=color)
-        line.append(set_cell_size(_clip(value, inner_text_w), inner_text_w), style=style or None)
+        if isinstance(value, tuple) and value and value[0] == "code":
+            code = _highlight(value[1], inner_text_w)
+            code.pad_right(max(0, inner_text_w - code.cell_len))
+            line.append_text(code)
+        else:
+            line.append(set_cell_size(_clip(value, inner_text_w), inner_text_w), style=style or None)
         line.append(" │", style=color)
         out.append(line)
     out.append(Text("└" + "─" * w + "┘", style=color))
@@ -289,21 +359,22 @@ def _thought_gap_row(row: int, gap: int, frame_idx: int) -> Text:
     return Text(" " * gap)
 
 
-def _gradient_floor(state: str, inner: int) -> Text:
-    """Render a smooth horizontal gradient stage line across `inner` columns."""
+def _gradient_floor(state: str, inner: int, frame_idx: int = 0, animate: bool = False) -> Text:
+    """Render a smooth horizontal gradient stage line with a light that sweeps across it."""
     stops = _FLOOR_GRADIENTS.get(state, _FLOOR_GRADIENTS["think"])
     if inner <= 0:
         return Text()
     out = Text()
-    n_stops = len(stops)
-    seg = max(1, (inner + n_stops - 1) // n_stops)
-    pos = 0
-    for idx, col_hex in enumerate(stops):
-        take = seg if idx < n_stops - 1 else max(0, inner - pos)
-        take = min(take, max(0, inner - pos))
-        if take > 0:
-            out.append("━" * take, style=col_hex)
-            pos += take
+    n_seg = len(stops) - 1
+    for k in range(inner):
+        f = (k / max(1, inner - 1)) * n_seg
+        i = min(n_seg - 1, int(f))
+        shade = _mix(stops[i], stops[i + 1], f - i)
+        if animate:
+            near = abs(k - (frame_idx * 3) % (inner + 10) + 5)
+            if near < 7:
+                shade = _mix(shade, "#ffffff", 0.7 * (1 - near / 7))
+        out.append("━", style=shade)
     return out
 
 
@@ -319,30 +390,73 @@ def build_frame(
     branch: str = "",
     meta: str = "",
     frame_idx: int = 0,
+    animate: bool = True,
 ) -> Text:
     """Assemble the framed scene. Height is fixed per state so the composer never jumps."""
+    global last_state
+    last_state = state
     color = _COLORS.get(state, _COLORS["think"])
     total = max(MIN_WIDTH - 2, width - 2)
     inner = total - 4
+    rows_n = 13
+    perimeter = 2 * (total - 1) + 2 * (rows_n - 1)
     out = Text(no_wrap=True, overflow="crop")
 
+    def border(pos: int) -> str:
+        """Gradient border colour at a perimeter position, with two comets circling when animated."""
+        shade = _grad(state, pos / perimeter)
+        if not animate:
+            return shade
+        best = None
+        for head_pos in ((frame_idx * 4) % perimeter, (frame_idx * 4 + perimeter // 2) % perimeter):
+            d = (head_pos - pos) % perimeter
+            if d < _COMET and (best is None or d < best):
+                best = d
+        if best is None:
+            return _mix(shade, "#0c0c0c", 0.25)
+        return _mix(shade, "#ffffff", 0.95 if best == 0 else 0.6 * (1 - best / _COMET))
+
+    def left_pos(y: int) -> int:
+        return 2 * (total - 1) + (rows_n - 1) + (rows_n - 1 - y)
+
+    def right_pos(y: int) -> int:
+        return (total - 1) + y
+
+    # --- top edge (pos = x) with shimmering title ---
     title = " ✦ nolthira "
     place = _clip(workspace, 30)
     right = (f" {place} " if place else "") + (f"({_clip(branch, 20)}) " if branch else "")
-    out.append("╭─", style=color)
-    out.append(title, style="bold #00ffd7")
-    out.append("─" * max(0, total - 4 - cell_len(title) - cell_len(right)), style=color)
+    x = 0
+    out.append("╭", style=border(x)); x += 1
+    out.append("─", style=border(x)); x += 1
+    for i, ch in enumerate(title):
+        t_style = "bold #00ffd7"
+        if animate and abs(i - (frame_idx % (len(title) + 10)) + 3) < 4:
+            t_style = "bold " + _mix("#00ffd7", "#ffffff", 0.85)
+        out.append(ch, style=t_style)
+        x += 1
+    for _ in range(max(0, total - 4 - cell_len(title) - cell_len(right))):
+        out.append("─", style=border(x)); x += 1
     if place:
         out.append(f" {place} ", style="#e5e7eb")
+        x += cell_len(place) + 2
     if branch:
         out.append(f"({_clip(branch, 20)}) ", style="#f472b6")
-    out.append("─╮\n", style=color)
+        x += cell_len(_clip(branch, 20)) + 3
+    out.append("─", style=border(total - 2))
+    out.append("╮\n", style=border(total - 1))
+
+    row_y = [0]
 
     def row(content: Text):
+        row_y[0] += 1
+        y = row_y[0]
         content.truncate(inner, overflow="ellipsis", pad=True)
-        out.append("│ ", style=color)
+        out.append("│", style=border(left_pos(y)))
+        out.append(" ")
         out.append_text(content)
-        out.append(" │\n", style=color)
+        out.append(" ")
+        out.append("│\n", style=border(right_pos(y)))
 
     # Expand side preview box when showing real tool content and terminal width allows
     is_expanded = box is not None and inner >= 78
@@ -372,21 +486,42 @@ def build_frame(
         line.append_text(_sky_row(i, inner, box_col + box_total_w + 2, inner, frame_idx=frame_idx))
         row(line)
 
-    row(_gradient_floor(state, inner))
+    row(_gradient_floor(state, inner, frame_idx, animate))
 
-    label = Text(caption, style="bold #22c55e" if state == "done" else "#c4b5fd" if state == "think" else "#e5e7eb")
+    # Caption: "Piko" and the seconds take the state colours, the words stay neutral.
+    label = Text()
+    if state == "done":
+        label.append(caption, style="bold #22c55e")
+    else:
+        words = caption.split(" ")
+        for n, word in enumerate(words):
+            sep = " " if n else ""
+            if n == 0 and word == "Piko":
+                label.append(sep + word, style="bold " + _grad(state, 0))
+            elif n == len(words) - 1 and word.endswith("s") and word[:-1].replace(".", "").isdigit():
+                label.append(sep + word, style="bold " + _grad(state, 0.5))
+            else:
+                label.append(sep + word, style="#e5e7eb")
     label.truncate(inner, overflow="ellipsis")
     label.pad_left(max(0, (inner - label.cell_len) // 2))
     row(label)
 
-    out.append("├" + "─" * (total - 2) + "┤\n", style="#334155")
+    row_y[0] += 1
+    y = row_y[0]
+    out.append("├", style=border(left_pos(y)))
+    out.append("─" * (total - 2), style="#334155")
+    out.append("┤\n", style=border(right_pos(y)))
     heading = Text()
     for value, style in head:
         heading.append(value, style=style or None)
     row(heading)
     for value, style in detail:
         row(Text("  " + value if value and not value.startswith("└") else value, style=style or ""))
-    out.append("╰" + "─" * (total - 2) + "╯", style=color)
+
+    out.append("╰", style=border(2 * (total - 1) + rows_n - 1))
+    for x in range(1, total - 1):
+        out.append("─", style=border((total - 1) + (rows_n - 1) + (total - 1 - x)))
+    out.append("╯", style=border((total - 1) + (rows_n - 1)))
     if meta:
         out.append("\n " + _clip(meta, total - 1), style="#64748b")
     return out

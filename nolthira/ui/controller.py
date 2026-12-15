@@ -393,7 +393,7 @@ class AgentUIController:
         card = scene.build_frame(
             "done", render_done_sprite(), width, "Beres!",
             checklist, detail,
-            workspace=self.workspace_name, branch=self.git_branch,
+            workspace=self.workspace_name, branch=self.git_branch, animate=False,
         )
         self.console.print(card)
 
