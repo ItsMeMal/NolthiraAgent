@@ -662,6 +662,51 @@ async def _probe_model_health(
         return "unchecked", f"Probe error: {type(exc).__name__}"
 
 
+# Extra OpenAI-compatible providers taken from the Free-LLM list (github.com/nejib1/Free-LLM,
+# snapshot of 2026-10-22). Each entry: (id, name, base URL, env var, host(s), free-tier note).
+# Model IDs are discovered from each provider's /models endpoint.
+# Left out on purpose: Replicate, AI21, Coze, Cerebrium and Pollinations (not plain Chat
+# Completions at the listed URL) and Cloudflare Workers AI (needs an account id in the URL);
+# use the "custom" provider for those.
+_FREE_LLM_PROVIDERS = (
+    ("scaleway", "Scaleway Generative APIs", "https://api.scaleway.ai/v1", "SCALEWAY_API_KEY", ("api.scaleway.ai",), "1M free tokens, one-time"),
+    ("upstage", "Upstage Solar", "https://api.upstage.ai/v1/solar", "UPSTAGE_API_KEY", ("api.upstage.ai",), "sign-up credit"),
+    ("ovh_ai", "OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "OVH_AI_ENDPOINTS_API_KEY", ("oai.endpoints.kepler.ai.cloud.ovh.net",), "key optional; anonymous 2 RPM per IP"),
+    ("hetzner", "Hetzner Inference API", "https://inference.hetzner.com/api/v1", "HETZNER_INFERENCE_API_KEY", ("inference.hetzner.com",), "free during experimental phase"),
+    ("modelscope", "ModelScope", "https://api-inference.modelscope.cn/v1", "MODELSCOPE_API_KEY", ("api-inference.modelscope.cn",), "500 req/day per model"),
+    ("kilo", "Kilo AI Gateway", "https://api.kilo.ai/api/gateway", "KILO_API_KEY", ("api.kilo.ai",), "key optional; 200 req/hour per IP on free models"),
+    ("tokenharbor", "Token Harbor", "https://tokenharbor.ai/v1", "TOKENHARBOR_API_KEY", ("tokenharbor.ai",), "rolling 7-day allowance"),
+    ("ollama_cloud", "Ollama Cloud", "https://ollama.com/v1", "OLLAMA_API_KEY", ("ollama.com",), "starter allowance, starter models only"),
+    ("requesty", "Requesty", "https://router.requesty.ai/v1", "REQUESTY_API_KEY", ("router.requesty.ai",), "20 RPM, 200 req/day for new orgs"),
+    ("aionlabs", "Aion Labs", "https://api.aionlabs.ai/v1", "AION_API_KEY", ("api.aionlabs.ai",), "daily credit allowance"),
+    ("nscale", "Nscale", "https://inference.api.nscale.com/v1", "NSCALE_API_KEY", ("inference.api.nscale.com",), "needs a $5 minimum top-up"),
+    ("vercel_ai_gateway", "Vercel AI Gateway", "https://ai-gateway.vercel.sh/v1", "AI_GATEWAY_API_KEY", ("ai-gateway.vercel.sh",), "monthly credit"),
+    ("api_airforce", "Api.Airforce", "https://api.airforce/v1", "AIRFORCE_API_KEY", ("api.airforce",), "1 RPM, 1,000 req/day"),
+    ("routeway", "Routeway", "https://api.routeway.ai/v1", "ROUTEWAY_API_KEY", ("api.routeway.ai",), "5 RPM, 200 req/day on :free models"),
+    ("onomeo", "Onomeo", "https://onomeo.com/v1", "ONOMEO_API_KEY", ("onomeo.com",), "30 free-model calls per 5 hours"),
+    ("iteracompute", "IteraCompute", "https://api.iteracompute.com/v1", "ITERACOMPUTE_API_KEY", ("api.iteracompute.com",), "30M tokens/month"),
+    ("inception", "Inception Labs", "https://api.inceptionlabs.ai/v1", "INCEPTION_API_KEY", ("api.inceptionlabs.ai",), "trial credits"),
+    ("bazaarlink", "BazaarLink", "https://api.bazaarlink.ai/v1", "BAZAARLINK_API_KEY", ("api.bazaarlink.ai",), "60 weighted units/day"),
+    ("dahl", "Dahl Inference", "https://inference.dahl.global/v1", "DAHL_API_KEY", ("inference.dahl.global",), "trial credits"),
+    ("friendli", "Friendli AI", "https://inference.friendli.ai/v1", "FRIENDLI_TOKEN", ("inference.friendli.ai",), "onboarding trial credits"),
+    ("grokified", "Grokified", "https://api.grokified.com/v1", "GROKIFIED_API_KEY", ("api.grokified.com",), "$5 one-time"),
+    ("llm7", "LLM7.io", "https://api.llm7.io/v1", "LLM7_API_KEY", ("api.llm7.io",), "100K tokens per 24h with a free token"),
+)
+
+_FREE_LLM_HOSTS = tuple((hosts, pid) for pid, _n, _b, _e, hosts, _d in _FREE_LLM_PROVIDERS)
+
+_tail_profiles = {key: PROVIDERS.pop(key) for key in ("ollama", "vllm", "custom")}
+for _pid, _name, _base, _env, _hosts, _note in _FREE_LLM_PROVIDERS:
+    PROVIDERS[_pid] = ProviderProfile(
+        id=_pid,
+        name=_name,
+        default_base=_base,
+        env_key=_env,
+        description=f"{_name} (OpenAI-compatible Chat Completions) - free tier: {_note}",
+        protocol="openai-chat-completions",
+    )
+PROVIDERS.update(_tail_profiles)
+
 class ProviderManager:
     @staticmethod
     def list_providers() -> List[ProviderProfile]:
@@ -723,7 +768,7 @@ class ProviderManager:
             (("api.z.ai",), "zai"),
             (("api.minimax.io",), "minimax"),
             (("router.huggingface.co",), "huggingface"),
-        )
+        ) + _FREE_LLM_HOSTS
         for domains, provider_id in provider_hosts:
             if any(host == domain or host.endswith("." + domain) for domain in domains):
                 return PROVIDERS[provider_id]

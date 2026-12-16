@@ -102,8 +102,29 @@ class ProviderCatalogTests(unittest.TestCase):
         )
 
     def test_provider_list_contains_all_legacy_and_new_profiles(self):
-        self.assertEqual(len(ProviderManager.list_providers()), 32)
+        from nolthira.providers.manager import _FREE_LLM_PROVIDERS
+
+        self.assertEqual(len(ProviderManager.list_providers()), 32 + len(_FREE_LLM_PROVIDERS))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FreeLLMProviderTests(unittest.TestCase):
+    def test_free_llm_profiles_registered_detected_and_local_profiles_stay_last(self):
+        from nolthira.providers.manager import _FREE_LLM_PROVIDERS
+
+        self.assertGreaterEqual(len(_FREE_LLM_PROVIDERS), 20)
+        for pid, _name, base, env_key, _hosts, _note in _FREE_LLM_PROVIDERS:
+            with self.subTest(provider=pid):
+                profile = PROVIDERS[pid]
+                self.assertEqual(profile.default_base, base)
+                self.assertEqual(profile.env_key, env_key)
+                self.assertEqual(profile.protocol, "openai-chat-completions")
+                self.assertFalse(profile.is_local)
+                self.assertEqual(ProviderManager.detect_active_provider(base).id, pid)
+        self.assertEqual(list(PROVIDERS)[-3:], ["ollama", "vllm", "custom"])
+        # Ollama Cloud must not capture the local Ollama server.
+        self.assertEqual(ProviderManager.detect_active_provider("http://localhost:11434/v1").id, "ollama")
+
