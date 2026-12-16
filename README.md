@@ -128,29 +128,24 @@ Nolthira includes built-in profiles for hosted inference providers and local run
 | Hugging Face Inference Providers | `https://router.huggingface.co/v1` | `HF_TOKEN` |
 | Amazon Bedrock Mantle | `https://bedrock-mantle.us-east-1.api.aws/v1` | `AWS_BEDROCK_API_KEY` |
 | Scaleway Generative APIs | `https://api.scaleway.ai/v1` | `SCALEWAY_API_KEY` |
-| Upstage Solar | `https://api.upstage.ai/v1/solar` | `UPSTAGE_API_KEY` |
 | OVH AI Endpoints | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | `OVH_AI_ENDPOINTS_API_KEY` |
-| Hetzner Inference API | `https://inference.hetzner.com/api/v1` | `HETZNER_INFERENCE_API_KEY` |
+| Hetzner Inference API | `https://inference.hetzner.com/v1` | `HETZNER_INFERENCE_API_KEY` |
 | ModelScope | `https://api-inference.modelscope.cn/v1` | `MODELSCOPE_API_KEY` |
-| Kilo AI Gateway | `https://api.kilo.ai/api/gateway` | `KILO_API_KEY` |
+| Kilo AI Gateway | `https://ai-gateway.kilo.ai/api/v1` | `KILO_API_KEY` |
 | Token Harbor | `https://tokenharbor.ai/v1` | `TOKENHARBOR_API_KEY` |
 | Ollama Cloud | `https://ollama.com/v1` | `OLLAMA_API_KEY` |
 | Requesty | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY` |
-| Aion Labs | `https://api.aionlabs.ai/v1` | `AION_API_KEY` |
 | Nscale | `https://inference.api.nscale.com/v1` | `NSCALE_API_KEY` |
 | Vercel AI Gateway | `https://ai-gateway.vercel.sh/v1` | `AI_GATEWAY_API_KEY` |
 | Api.Airforce | `https://api.airforce/v1` | `AIRFORCE_API_KEY` |
 | Routeway | `https://api.routeway.ai/v1` | `ROUTEWAY_API_KEY` |
-| Onomeo | `https://onomeo.com/v1` | `ONOMEO_API_KEY` |
 | IteraCompute | `https://api.iteracompute.com/v1` | `ITERACOMPUTE_API_KEY` |
-| Inception Labs | `https://api.inceptionlabs.ai/v1` | `INCEPTION_API_KEY` |
 | BazaarLink | `https://api.bazaarlink.ai/v1` | `BAZAARLINK_API_KEY` |
-| Dahl Inference | `https://inference.dahl.global/v1` | `DAHL_API_KEY` |
-| Friendli AI | `https://inference.friendli.ai/v1` | `FRIENDLI_TOKEN` |
+| Friendli AI | `https://api.friendli.ai/serverless/v1` | `FRIENDLI_API_KEY` |
 | Grokified | `https://api.grokified.com/v1` | `GROKIFIED_API_KEY` |
 | LLM7.io | `https://api.llm7.io/v1` | `LLM7_API_KEY` |
 
-Providers from the community [Free-LLM list](https://github.com/nejib1/Free-LLM) with free tiers (Scaleway, OVH, ModelScope, Ollama Cloud, Routeway, LLM7.io and others, listed at the end of the table) are included too. Replicate, AI21, Coze, Cerebrium, Pollinations and Cloudflare Workers AI are not built in because they are not plain Chat Completions at the listed URL; use the `custom` provider for them.
+Providers from the community [Free-LLM list](https://github.com/nejib1/Free-LLM) with free tiers (Scaleway, OVH, ModelScope, Ollama Cloud, Routeway, LLM7.io and others, listed at the end of the table) are included too. Replicate, AI21, Coze, Cerebrium, Pollinations and Cloudflare Workers AI are not built in because they are not plain Chat Completions at the listed URL, and Upstage, Aion Labs, Onomeo and Dahl are left out because no official base URL could be verified; use the `custom` provider for them.
 
 The catalog discovers models from the selected provider's `/models` endpoint where available; it does not depend on a stale hard-coded model list. **Automatic model failover** uses that same catalog: after the primary model exhausts its retry budget, Nolthira discovers up to five other compatible models from the active provider and tries them in sequence. No manual fallback list or `/fallback add` command is required. OAuth-backed providers use their current bearer session for catalog discovery. When connecting a provider, Nolthira saves its provider-specific credential and also updates the active `OPENAI_API_KEY` / `OPENAI_API_BASE` values used by the current runtime. Existing provider-specific credentials are preferred when reconnecting.
 

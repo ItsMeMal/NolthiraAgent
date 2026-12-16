@@ -115,7 +115,7 @@ class FreeLLMProviderTests(unittest.TestCase):
     def test_free_llm_profiles_registered_detected_and_local_profiles_stay_last(self):
         from nolthira.providers.manager import _FREE_LLM_PROVIDERS
 
-        self.assertGreaterEqual(len(_FREE_LLM_PROVIDERS), 20)
+        self.assertGreaterEqual(len(_FREE_LLM_PROVIDERS), 15)
         for pid, _name, base, env_key, _hosts, _note in _FREE_LLM_PROVIDERS:
             with self.subTest(provider=pid):
                 profile = PROVIDERS[pid]
