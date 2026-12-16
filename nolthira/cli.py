@@ -7,6 +7,7 @@ import asyncio
 import argparse
 from pathlib import Path
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, merge_formatted_text
 from prompt_toolkit.history import InMemoryHistory
@@ -130,25 +131,33 @@ def _clip_label(text: str, max_len: int) -> str:
 def _grad_fragments(text: str, state: str, start: float = 0.0, end: float = 1.0, bold: bool = False):
     """Per-character gradient fragments so the composer frame matches the scene colours."""
     n = max(1, len(text) - 1)
-    suffix = " bold" if bold else ""
+    suffix = " noreverse bold" if bold else " noreverse"  # the toolbar window is reverse-video by default
     return [(f"fg:{_scene._grad(state, start + (end - start) * i / n)}{suffix}", ch) for i, ch in enumerate(text)]
 
 
 class ComposerSession(PromptSession):
-    """PromptSession that stops reserving completion-menu rows while busy.
+    """PromptSession whose input box is exactly as tall as its text.
 
-    Otherwise the closing frame edge and status line sit ~8 rows below the input and get
-    clipped on short terminals (the busy banner is already tall).
+    prompt_toolkit normally stretches the input window to reserve rows for the completion
+    menu, which pulled the frame's side/bottom edges ~8 rows away from the input (and clipped
+    them while busy). The reserve now lives in a blank spacer below the frame instead
+    (`menu_reserve`), and is dropped while busy.
     """
 
     busy_probe = None
 
     def _get_default_buffer_control_height(self) -> Dimension:
+        n = max(1, self.default_buffer.document.line_count)
+        return Dimension(min=n, preferred=n, max=n)
+
+    def menu_reserve(self) -> int:
         probe = self.busy_probe
-        if probe is not None and probe():
-            n = max(1, self.default_buffer.document.line_count)
-            return Dimension(min=n, preferred=n, max=n)
-        return super()._get_default_buffer_control_height()
+        if (probe is not None and probe()) or self.completer is None:
+            return 0
+        buff = self.default_buffer
+        if get_app().is_done or not (buff.complete_while_typing() or buff.complete_state is not None):
+            return 0
+        return max(0, self.reserve_space_for_menu - 1)
 
 
 def apply_composer_frame(session: PromptSession, get_term_width, is_busy) -> None:
@@ -187,6 +196,9 @@ def apply_composer_frame(session: PromptSession, get_term_width, is_busy) -> Non
                 filter=~Condition(is_busy),
             )
         )
+        reserve = getattr(session, "menu_reserve", None)
+        if reserve is not None:
+            hsplit.children.append(Window(height=lambda: Dimension.exact(reserve()), char=" "))
     except Exception:
         pass
 
