@@ -12,6 +12,7 @@ from prompt_toolkit.layout import Layout, HSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 
+from .modelscan import scan_models
 from ..providers.manager import ProviderManager, ProviderProfile, ModelInfo, PROVIDERS, parse_context_window_tokens
 from ..providers.nexus_route_oauth import NexusRouteOAuth
 from ..providers.store import ProviderConfigStore
@@ -728,27 +729,19 @@ async def interactive_select_model(
 
     force = force_check
     while True:
-        with console.status(
-            "[bold cyan]  Discovering models across connected providers...[/bold cyan]"
-        ):
-            semaphore = asyncio.Semaphore(4)
-
-            async def _load_models(target: Dict[str, Any]):
-                async with semaphore:
-                    provider = target["provider"]
-                    models, stats = await ProviderManager.get_models_with_health(
-                        provider,
-                        api_key=target["api_key"],
-                        api_base=target["api_base"],
-                        check_health=True,
-                        force_refresh=force,
-                    )
-                    return target, models, stats
-
-            results = await asyncio.gather(
-                *[_load_models(target) for target in targets],
-                return_exceptions=True,
+        async def _load_models(target: Dict[str, Any], on_progress):
+            provider = target["provider"]
+            models, stats = await ProviderManager.get_models_with_health(
+                provider,
+                api_key=target["api_key"],
+                api_base=target["api_base"],
+                check_health=True,
+                force_refresh=force,
+                on_progress=on_progress,
             )
+            return target, models, stats
+
+        results = await scan_models(console, targets, _load_models)
 
         choices: List[ModelInfo] = []
         choices_by_key: Dict[str, Dict[str, Any]] = {}

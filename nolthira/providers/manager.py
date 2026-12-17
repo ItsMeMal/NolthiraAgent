@@ -882,6 +882,7 @@ class ProviderManager:
         today_str: Optional[str] = None,
         max_probes: int = 24,
         token_provider: Optional[Any] = None,
+        on_progress: Optional[Any] = None,
     ) -> Tuple[List[ModelInfo], Dict[str, Any]]:
         """
         Fetch live models from {api_base}/models, classify health (active / down / unchecked),
@@ -894,7 +895,18 @@ class ProviderManager:
             "unchecked_count": 0,
             "down_excluded": 0,
             "down_models": [],
+            "live": False,   # True once the provider's /models (or local daemon) answered
+            "error": "",     # last failure while querying /models, for the UI
         }
+
+        def _progress(phase: str, done: int = 0, total: int = 0) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(phase, done, total)
+                except Exception:
+                    pass
+
+        _progress("list")
         if not target_base:
             models = list(provider.curated_models) or [ModelInfo(id="default-model", name="Default Model")]
             stats["unchecked_count"] = len(models)
@@ -1043,6 +1055,8 @@ class ProviderManager:
                                     ))
                                     probe_targets = to_probe[:max_probes]
                                     sem = asyncio.Semaphore(6)
+                                    probed = [0]
+                                    _progress("probe", 0, len(probe_targets))
 
                                     async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as probe_client:
                                         async def _run_probe_with_client(item: ModelInfo):
@@ -1054,6 +1068,8 @@ class ProviderManager:
                                                 item.status_reason = rsn
                                                 if st in ("active", "down"):
                                                     cache.set(target_base, item.id, st, rsn, today_str=today_str)
+                                                probed[0] += 1
+                                                _progress("probe", probed[0], len(probe_targets))
 
                                         await asyncio.gather(*[_run_probe_with_client(m) for m in probe_targets], return_exceptions=True)
 
@@ -1080,8 +1096,12 @@ class ProviderManager:
                                 live_models.sort(key=sort_key)
                                 stats["active_count"] = sum(1 for m in live_models if m.status == "active")
                                 stats["unchecked_count"] = sum(1 for m in live_models if m.status == "unchecked")
+                                stats["live"] = True
                                 return live_models, stats
-            except Exception:
+                    else:
+                        stats["error"] = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                stats["error"] = type(exc).__name__
                 continue
 
         # 2. If Ollama local, try /api/tags
@@ -1107,6 +1127,7 @@ class ProviderManager:
                             ))
                         if models:
                             stats["active_count"] = len(models)
+                            stats["live"] = True
                             return models, stats
             except Exception:
                 pass
