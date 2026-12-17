@@ -56,12 +56,12 @@ LOGO_GLYPHS = {
         "╚═╝  ╚═╝",
     ),
     "I": (
-        "╔══════╗",
-        "   ║║   ",
-        "   ║║   ",
-        "   ║║   ",
-        "   ║║   ",
-        "╚══════╝",
+        "██████╗",
+        "╚═██╔═╝",
+        "  ██║  ",
+        "  ██║  ",
+        "██████╗",
+        "╚═════╝",
     ),
     "R": (
         "██████╗",
@@ -116,7 +116,22 @@ def render_banner(
     mode_id: str = "auto",
     **kwargs
 ):
-    """Render a cyberpunk welcome banner with interactive laser shimmer and bootloader."""
+    """Render the welcome banner: framed animated intro, or the classic banner on small terminals."""
+    from ..core.modes import get_mode
+    if animate:
+        from .intro import play_intro
+        spec = get_mode(mode_id)
+        if play_intro(
+            console, logo=RAW_LOGO, gradient=GRADIENT_COLORS, model=model_name, session=session_id,
+            provider=provider_name, skills=skills_count, tools=tools_count,
+            mode_icon=spec.icon, mode_label=spec.label,
+        ):
+            console.print()
+            if update_info and update_info.get("update_available"):
+                render_update_alert(update_info)
+            elif update_info and update_info.get("check_error"):
+                console.print(f"  [dim yellow]Update check unavailable: {update_info['check_error']}[/dim yellow]")
+            return
     # 1. Cyberpunk laser shimmer wave across ASCII logo
     if animate:
         width = max(len(line) for line in RAW_LOGO)
