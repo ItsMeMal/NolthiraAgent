@@ -14,10 +14,10 @@ class NolthiraLogoTests(unittest.TestCase):
     def test_composed_wordmark_is_aligned_and_fits_an_eighty_column_terminal(self):
         self.assertEqual(len(RAW_LOGO), 6)
         self.assertEqual(len({len(row) for row in RAW_LOGO}), 1)
-        self.assertEqual(len(RAW_LOGO[0]), 75)
-        self.assertEqual(LOGO_GLYPHS["I"][0], "╔══════╗")
-        self.assertEqual(LOGO_GLYPHS["I"][-1], "╚══════╝")
-        self.assertTrue(all(row == "   ║║   " for row in LOGO_GLYPHS["I"][1:5]))
+        self.assertEqual(len(RAW_LOGO[0]), 74)
+        self.assertEqual(LOGO_GLYPHS["I"][0], "██████╗")
+        self.assertEqual(LOGO_GLYPHS["I"][-1], "╚═════╝")
+        self.assertTrue(all(row == "  ██║  " for row in LOGO_GLYPHS["I"][2:4]))
         self.assertTrue(all(len(row) <= 80 for row in RAW_LOGO))
 
     def test_gradient_palette_covers_every_logo_row(self):
