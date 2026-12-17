@@ -29,6 +29,7 @@ from ..security import SecurityGuard
 from .agent import BUILTIN_ROLES, BUILTIN_ROLES_BY_ID, LEAD_ROLE
 from .board import TeamBoard
 from .manager import PRESET_TEAMS, TeamManager, TeamRun, auto_mode
+from .roster import get_roster
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ class DashboardState:
         self.port: int = DEFAULT_PORT
         self._run_lock = asyncio.Lock()
         self._active_task: Optional[asyncio.Task] = None
+        self.queue: List[Dict[str, Any]] = []   # missions waiting for the team (FIFO)
+        self._queue_seq = 0
 
     def configure(
         self,
@@ -86,6 +89,45 @@ class DashboardState:
 
     def is_running(self) -> bool:
         return bool(self._active_task and not self._active_task.done())
+
+    def queue_view(self) -> List[Dict[str, Any]]:
+        return [{"id": q["id"], "task": q["task"], "started": q["started"]} for q in self.queue]
+
+    async def submit_task(
+        self,
+        task: str,
+        preset: str = "dev",
+        roles: Optional[List[str]] = None,
+        mode_override: Optional[str] = None,
+        extra_subscriber: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
+        board_ready_cb: Optional[Callable[[TeamBoard], Any]] = None,
+    ) -> Optional[TeamRun]:
+        """
+        Hand a task to the team. Never refused: if the employees are busy the task waits its turn
+        (FIFO) and starts as soon as they are free. Returns the finished run.
+        """
+        self._queue_seq += 1
+        item = {"id": f"Q{self._queue_seq}", "task": task[:120], "started": False}
+        self.queue.append(item)
+        await self.broadcast({"type": "queue_update", "queue": self.queue_view()})
+
+        async def _mark_started(board: TeamBoard) -> None:
+            item["started"] = True
+            await self.broadcast({"type": "queue_update", "queue": self.queue_view()})
+            if board_ready_cb:
+                res = board_ready_cb(board)
+                if asyncio.iscoroutine(res):
+                    await res
+
+        try:
+            return await self.run_team(
+                task=task, preset=preset, roles=roles, mode_override=mode_override,
+                extra_subscriber=extra_subscriber, board_ready_cb=_mark_started,
+            )
+        finally:
+            if item in self.queue:
+                self.queue.remove(item)
+            await self.broadcast({"type": "queue_update", "queue": self.queue_view()})
 
     async def stop_active_run(self) -> bool:
         if self._active_task and not self._active_task.done():
@@ -218,6 +260,8 @@ async def api_state():
         "model": getattr(state.llm_client, "model", "") if state.llm_client else "",
         "current_run": state.current_board.to_dict() if state.current_board else None,
         "history": state.history,
+        "roster": get_roster().snapshot(),
+        "queue": state.queue_view(),
     })
 
 
@@ -267,6 +311,8 @@ async def ws_endpoint(ws: WebSocket):
             "description": LEAD_ROLE.description,
         },
         "presets": dict(PRESET_TEAMS),
+        "roster": get_roster().snapshot(),
+        "queue": state.queue_view(),
         "workspace_dir": str(state.root_dir),
         "model": getattr(state.llm_client, "model", "") if state.llm_client else "",
         "connected": state.llm_client is not None,
@@ -283,15 +329,14 @@ async def ws_endpoint(ws: WebSocket):
 
             mtype = msg.get("type")
             if mtype == "run":
-                if state.is_running():
-                    await ws.send_text(json.dumps({"type": "error", "msg": "A team mission is already running. Stop it first or wait for completion."}))
-                    continue
                 task = (msg.get("task") or "").strip()
                 preset = (msg.get("preset") or "dev").strip().lower()
                 roles = msg.get("roles") or []
                 mode = msg.get("mode") or None
                 if task:
-                    asyncio.create_task(state.run_team(task=task, preset=preset, roles=roles, mode_override=mode))
+                    if state.is_running():
+                        await ws.send_text(json.dumps({"type": "status_notice", "msg": f"Tim sedang bekerja — tugas masuk antrian #{len(state.queue) + 1}."}))
+                    asyncio.create_task(state.submit_task(task=task, preset=preset, roles=roles, mode_override=mode))
             elif mtype == "followup":
                 if state.is_running():
                     await ws.send_text(json.dumps({"type": "error", "msg": "Wait for the active wave to finish or stop it before sending a follow-up."}))
@@ -347,6 +392,7 @@ async def start_dashboard_server(
     if _server_task and not _server_task.done():
         return state.port
 
+    get_roster().reset_runtime()
     chosen_port = _pick_available_port(port)
     state.port = chosen_port
     uv_cfg = uvicorn.Config(app, host="127.0.0.1", port=chosen_port, log_level="error", access_log=False)

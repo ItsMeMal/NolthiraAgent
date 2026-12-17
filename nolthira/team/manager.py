@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..config import config
 from .agent import BUILTIN_ROLES, BUILTIN_ROLES_BY_ID, LEAD_ROLE, AgentRole, TeamAgent
 from .board import REVIEWER_ROLE_IDS, TeamBoard, TeamTask
+from .roster import Roster, get_roster
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,24 @@ def auto_mode(preset: str, custom_roles: List[str]) -> str:
     return "team"
 
 
+_PRESET_HINTS = (
+    ("audit", ("audit", "keamanan", "security", "vulnerab", "celah")),
+    ("review", ("review", "tinjau", "periksa kode", "code review")),
+    ("docs", ("dokumentasi", "documentation", "readme", "tulis docs")),
+    ("analysis", ("analisis", "analisa", "analyze", "analyse", "laporan data")),
+    ("webapp", ("website", "web app", "webapp", "landing page", "dashboard web", "aplikasi web")),
+)
+
+
+def pick_preset(text: str) -> str:
+    """Choose a squad from the wording of a task; `dev` is the safe default."""
+    low = (text or "").lower()
+    for preset, words in _PRESET_HINTS:
+        if any(w in low for w in words):
+            return preset
+    return "dev"
+
+
 class TeamManager:
     """Coordinates a collaborative AI-Team using TeamBoard, Shared Workspace, Peer Dialogue, & Review Loops."""
 
@@ -107,7 +126,9 @@ class TeamManager:
         root_dir: Optional[Path] = None,
         parent_registry=None,
         include_persistent_memory: bool = True,
+        roster: Optional[Roster] = None,
     ) -> None:
+        self.roster = roster or get_roster()
         self.llm = llm_client
         self.memory = memory
         self.skill_manager = skill_manager
@@ -136,7 +157,7 @@ class TeamManager:
         if include_lead:
             board.init_agent(
                 LEAD_ROLE.id,
-                LEAD_ROLE.name,
+                f"{self.roster.get(LEAD_ROLE.id).name} · {LEAD_ROLE.name}",
                 LEAD_ROLE.description,
                 is_lead=True,
             )
@@ -144,7 +165,7 @@ class TeamManager:
             role = BUILTIN_ROLES_BY_ID.get(rid)
             board.init_agent(
                 rid,
-                role.name if role else rid,
+                f"{self.roster.get(rid).name} · {role.name if role else rid}",
                 role.description if role else "",
                 is_lead=False,
             )
@@ -483,55 +504,98 @@ class TeamManager:
         results: Dict[str, str],
         max_waves: int = 16,
     ) -> None:
-        """Execute ready tasks wave-by-wave with mandatory review transitions & adaptive replanning."""
+        """
+        Employees work continuously: every role is its own worker that takes the next ready task
+        the moment it is free. There is no wave barrier — a slow teammate never holds others back.
+        One employee handles one task at a time; different employees run concurrently.
+        """
+        max_dispatches = max(60, max_waves * 8)
+        dispatched = 0
         stall_count = 0
-        for _ in range(max_waves):
-            await board.propagate_dependency_blocks()
+        running: Dict[str, "asyncio.Task[None]"] = {}   # role_id -> task currently being worked
 
-            if board.needs_replan:
-                await self._maybe_replan_with_lead(board, roles)
-
-            ready = board.get_ready_tasks()
-            if not ready:
-                if await self._maybe_replan_with_lead(board, roles):
-                    ready = board.get_ready_tasks()
-                if not ready:
-                    if board.has_open_tasks():
-                        unblocked = await board.unblock_stalled_tasks()
-                        if unblocked:
-                            stall_count += 1
-                            if stall_count <= 3:
-                                continue
-                    break
-
-            stall_count = 0
-
-            async def _execute_task(t: TeamTask):
-                target_role_id = t.assigned_to if t.assigned_to in BUILTIN_ROLES_BY_ID else (roles[0] if roles else "coder")
-                role = BUILTIN_ROLES_BY_ID.get(target_role_id, BUILTIN_ROLES[1])
-                await board.update_task(t.id, status="in_progress")
-                ctx = self._format_context_for_task(board, t)
-                can_create = len(board.tasks) < 20
-                task_count_before = len(board.tasks)
-                agent = self._make_agent(role, board, allow_task_creation=can_create)
+        async def _work(t: TeamTask, role_id: str) -> None:
+            role = BUILTIN_ROLES_BY_ID.get(role_id, BUILTIN_ROLES[1])
+            employee = self.roster.start_work(role_id, t.title)
+            await board.update_task(t.id, status="in_progress")
+            ctx = self._format_context_for_task(board, t)
+            ctx = self.roster.briefing(role_id, role.name) + ("\n\n" + ctx if ctx else "")
+            can_create = len(board.tasks) < 20
+            task_count_before = len(board.tasks)
+            agent = self._make_agent(role, board, allow_task_creation=can_create)
+            ok = True
+            out = ""
+            try:
                 out = await agent.run(task=t.description, context=ctx, task_id=t.id)
-                results[target_role_id] = out
+                ok = not out.startswith("Error in ")
+                results[role_id] = f"{results[role_id]}\n\n{out}" if results.get(role_id) else out
 
                 current_status = next((tk.status for tk in board.tasks if tk.id == t.id), "in_progress")
                 if current_status == "in_progress":
-                    final_status = "failed" if out.startswith("Error in ") else "completed"
-                    await board.update_task(t.id, status=final_status, result=out[:1200])
+                    await board.update_task(t.id, status="completed" if ok else "failed", result=out[:1200])
 
                 await self._post_task_review_transition(
-                    board=board,
-                    task=t,
-                    output=out,
-                    roles=roles,
-                    mode=board.mode,
-                    task_count_before=task_count_before,
+                    board=board, task=t, output=out, roles=roles,
+                    mode=board.mode, task_count_before=task_count_before,
                 )
+            finally:
+                self.roster.finish_work(role_id, t.title, out or "(no output)", ok=ok)
+                await board.set_agent_state(role_id, "waiting", current_task="")
+                await board.emit("roster_update", {"run_id": board.id, "roster": self.roster.snapshot()})
+            _ = employee
 
-            await asyncio.gather(*[_execute_task(t) for t in ready])
+        def _role_for(t: TeamTask) -> str:
+            if t.assigned_to in BUILTIN_ROLES_BY_ID:
+                return t.assigned_to
+            return roles[0] if roles else "coder"
+
+        try:
+            while True:
+                await board.propagate_dependency_blocks()
+
+                if board.needs_replan and not running:
+                    await self._maybe_replan_with_lead(board, roles)
+
+                # Hand every ready task to its employee if that employee is free.
+                started = False
+                for t in board.get_ready_tasks():
+                    rid = _role_for(t)
+                    if rid in running or dispatched >= max_dispatches:
+                        continue
+                    dispatched += 1
+                    started = True
+                    stall_count = 0
+                    running[rid] = asyncio.create_task(_work(t, rid))
+
+                if running:
+                    done, _pending = await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
+                    for rid in [r for r, tk in running.items() if tk in done]:
+                        tk = running.pop(rid)
+                        exc = tk.exception() if not tk.cancelled() else None
+                        if exc is not None:
+                            logger.error("[Team:%s] worker crashed: %s", rid, exc)
+                    continue
+
+                if started:
+                    continue
+                if dispatched >= max_dispatches:
+                    break
+
+                # Nobody is working and nothing is ready: replan once, or recover a stalled graph.
+                if await self._maybe_replan_with_lead(board, roles):
+                    continue
+                if board.has_open_tasks():
+                    unblocked = await board.unblock_stalled_tasks()
+                    if unblocked:
+                        stall_count += 1
+                        if stall_count <= 3:
+                            continue
+                break
+        except asyncio.CancelledError:
+            for tk in running.values():
+                tk.cancel()
+            await asyncio.gather(*running.values(), return_exceptions=True)
+            raise
 
     async def run_team(
         self,

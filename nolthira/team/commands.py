@@ -23,6 +23,8 @@ HELP_TEXT = """👥 **AI-Team Commands:**
   `/team run --parallel <task>`              — run specialists simultaneously
   `/team run --roles coder,reviewer <task>`  — run custom specialists
   `/team ask <role> <task>`                  — dispatch a single specialist with tools
+  `/team roster`                             — show the permanent employees and their status
+  `/team rename <role> <name>`               — rename an employee
   `/team open`                               — open the always-on web dashboard in browser
   `/team stop`                               — stop active team mission"""
 
@@ -49,6 +51,26 @@ async def handle_team_command(
             tools_lbl = ", ".join(role.toolsets)
             lines.append(f"  {role.emoji} `{role.id:<10}` — {role.description} `[{tools_lbl}]`")
         await send("\n".join(lines))
+        return
+
+    if sub == "roster":
+        from .roster import get_roster
+        lines = ["👥 **Team Employees:**\n"]
+        for emp in get_roster().all():
+            role = BUILTIN_ROLES_BY_ID.get(emp.role_id)
+            title = f"{role.emoji} {role.name}" if role else "🧭 Team Lead"
+            state = "working" if emp.state == "working" else "standby"
+            lines.append(f"  **{emp.name}** — {title} · {state} · {emp.tasks_done} task(s) done")
+        await send("\n".join(lines))
+        return
+
+    if sub == "rename":
+        from .roster import DEFAULT_NAMES, get_roster
+        if len(args) < 3 or args[1].lower() not in DEFAULT_NAMES:
+            await send("Usage: `/team rename <role> <name>`")
+            return
+        emp = get_roster().rename(args[1].lower(), " ".join(args[2:]))
+        await send(f"✔ `{emp.role_id}` is now named **{emp.name}**.")
         return
 
     if sub == "presets":
