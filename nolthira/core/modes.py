@@ -100,9 +100,21 @@ AGENT_MODES: Dict[str, AgentMode] = {
             "- Follow relevant skills, implement end-to-end, verify via tests/commands, and fix any issues automatically before finishing."
         ),
     ),
+    "team": AgentMode(
+        id="team",
+        label="TEAM",
+        icon="❖",
+        color="#f472b6",
+        short_desc="Every task goes to the permanent AI-Team employees (roles work together)",
+        system_directive=(
+            "## Operating Mode: TEAM (Employees)\n"
+            "- Large tasks are handed to the permanent AI-Team with `team_assign`; employees with different roles work together.\n"
+            "- Handle only small direct questions yourself."
+        ),
+    ),
 }
 
-MODE_ORDER: List[str] = ["auto", "plan", "code", "ask", "turbo"]
+MODE_ORDER: List[str] = ["auto", "plan", "code", "ask", "turbo", "team"]
 
 
 def get_mode(mode_id: Optional[str]) -> AgentMode:

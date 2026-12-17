@@ -178,7 +178,7 @@ async def run_team_with_ui(
             def _capture_board(b: TeamBoard):
                 board_holder["board"] = b
 
-            return await dash_state.run_team(
+            return await dash_state.submit_task(
                 task=task,
                 preset=preset,
                 roles=roles,

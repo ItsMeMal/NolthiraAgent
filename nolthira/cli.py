@@ -1348,6 +1348,30 @@ async def main_async():
                         console.print()
                         continue
 
+                    if sub_t == "roster":
+                        from nolthira.team.roster import get_roster
+                        console.print("\n  [bold #00ffd7]👥 Karyawan AI-Team[/bold #00ffd7]\n")
+                        for emp in get_roster().all():
+                            role_obj = BUILTIN_ROLES_BY_ID.get(emp.role_id)
+                            title = f"{role_obj.emoji} {role_obj.name}" if role_obj else "🧭 Team Lead"
+                            state_txt = "[green]bekerja[/green]" if emp.state == "working" else "[dim]standby[/dim]"
+                            last = f" · terakhir: {emp.last_task}" if emp.last_task else ""
+                            console.print(
+                                f"    [bold #38bdf8]{emp.name:<8}[/bold #38bdf8] [dim]{emp.role_id:<10}[/dim] "
+                                f"{title:<22} {state_txt} [dim]· {emp.tasks_done} tugas selesai{last}[/dim]"
+                            )
+                        console.print("\n  [dim]/team rename <role> <nama> untuk mengganti nama karyawan[/dim]\n")
+                        continue
+
+                    if sub_t == "rename":
+                        from nolthira.team.roster import DEFAULT_NAMES, get_roster
+                        if len(team_args) < 3 or team_args[1].lower() not in DEFAULT_NAMES:
+                            console.print("  [yellow]Usage: /team rename <role> <nama>  (role: lead, " + ", ".join(BUILTIN_ROLES_BY_ID) + ")[/yellow]\n")
+                            continue
+                        emp = get_roster().rename(team_args[1].lower(), " ".join(team_args[2:]))
+                        console.print(f"\n  [bold #22c55e]✔ {emp.role_id} sekarang bernama {emp.name}.[/bold #22c55e]\n")
+                        continue
+
                     if sub_t == "open":
                         import webbrowser
                         from nolthira.team.server import state as _dash_state
@@ -1765,6 +1789,24 @@ async def main_async():
                         f"\n  [bold yellow]Notice:[/bold yellow] No API Key set for [bold]{active_prov.name}[/bold].\n"
                         "  Type [bold #00ffd7]/provider[/bold #00ffd7] to connect your API key, or edit [bold].env[/bold].\n"
                     )
+
+            # TEAM mode: every task goes to the permanent AI-Team employees.
+            if agent.mode == "team":
+                from nolthira.team.manager import PRESET_TEAMS, auto_mode, pick_preset
+                from nolthira.team.ui import run_team_with_ui
+                _preset = pick_preset(text)
+                await run_team_with_ui(
+                    task=text,
+                    roles=PRESET_TEAMS[_preset],
+                    mode=auto_mode(_preset, []),
+                    llm_client=llm,
+                    preset=_preset,
+                    memory=memory,
+                    skill_manager=skill_manager,
+                    root_dir=config.ROOT_DIR,
+                    parent_registry=registry,
+                )
+                continue
 
             # Background non-blocking ReAct execution so composer stays active (Redirect / Steer / Queue)
             ui_controller.reset_turn_clock()

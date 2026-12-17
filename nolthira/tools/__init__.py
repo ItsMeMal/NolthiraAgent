@@ -9,6 +9,7 @@ from .web import get_web_tools
 from .browser import get_browser_tools
 from .cron_tools import get_cron_tools
 from .delegate import get_orchestration_tools
+from .team import get_team_tools
 from .vision import get_vision_tools
 from .media import get_media_tools
 from .computer import get_computer_tools
@@ -57,6 +58,9 @@ def create_default_registry(
             "orchestration",
             get_orchestration_tools(subagent_manager, session_id_getter),
         )
+
+    if llm_client:
+        _register_group(registry, "orchestration", get_team_tools())
 
     if session_id_getter:
         _register_group(
