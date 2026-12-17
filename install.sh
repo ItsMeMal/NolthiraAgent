@@ -318,7 +318,7 @@ if [ -d "${ENGINE_DIR}/.git" ]; then
     printf "${CYAN}  [..] Updating existing Nolthira engine...\n${NC}"
     cd "${ENGINE_DIR}"
     git remote set-url origin https://github.com/ItsMeMal/NolthiraAgent.git || git remote add origin https://github.com/ItsMeMal/NolthiraAgent.git
-    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
+    git sparse-checkout set --no-cone /nolthira/ /.skills/ /plugins/ /SOUL.md /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
     git fetch origin main --quiet
     git pull --ff-only origin main --quiet
 else
@@ -326,7 +326,7 @@ else
     rm -rf "${ENGINE_DIR}"
     git clone https://github.com/ItsMeMal/NolthiraAgent.git "${ENGINE_DIR}" --quiet
     cd "${ENGINE_DIR}"
-    git sparse-checkout set --no-cone /nolthira/ /.skills/ /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
+    git sparse-checkout set --no-cone /nolthira/ /.skills/ /plugins/ /SOUL.md /pyproject.toml /.env.example /README.md /requirements.txt /requirements-termux.txt
 fi
 
 # Prune non-engine artifacts (website, tests, installers) from runtime engine directory
