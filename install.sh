@@ -15,17 +15,63 @@ GRAY='\033[0;90m'
 WHITE='\033[1;37m'
 NC='\033[0m' # No Color
 
-echo ""
-printf "${CYAN}  ███╗   ██╗  ██████╗  ██╗      ████████╗ ██╗  ██╗ ╔══════╗ ██████╗   █████╗ \n"
-printf "  ████╗  ██║ ██╔═══██╗ ██║      ╚══██╔══╝ ██║  ██║ ╚══╗╔══╝ ██╔══██╗ ██╔══██╗\n"
-printf "  ██╔██╗ ██║ ██║   ██║ ██║         ██║    ███████║    ║║    ██████╔╝ ███████║\n"
-printf "  ██║╚██╗██║ ██║   ██║ ██║         ██║    ██╔══██║    ║║    ██╔══██╗ ██╔══██║\n"
-printf "  ██║ ╚████║ ╚██████╔╝ ███████╗    ██║    ██║  ██║ ╔══╝╚══╗ ██║  ██║ ██║  ██║\n"
-printf "  ╚═╝  ╚═══╝  ╚═════╝  ╚══════╝    ╚═╝    ╚═╝  ╚═╝ ╚══════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝\n"
-printf "${NC}"
-echo ""
-printf "${GREEN}  ⚡ Nolthira Agent Orchestrator Installer\n${NC}"
+# Animated output only on a real colour terminal; plain text otherwise (pipes, CI, TERM=dumb).
+FANCY=0
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then FANCY=1; fi
+TOTAL_STAGES=7
+STAGE_NO=0
+SPIN_FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+INSTALL_LOG="$(mktemp 2>/dev/null || echo /tmp/nolthira-install.log)"
 
+stage() {
+    STAGE_NO=$((STAGE_NO + 1))
+    printf "${GRAY}  [%d/%d]${NC} ${WHITE}%s${NC}\n" "$STAGE_NO" "$TOTAL_STAGES" "$1"
+}
+
+# spin "message" cmd args... : run a command with a spinner; output goes to the log, shown only on failure.
+spin() {
+    local msg="$1"; shift
+    if [ "$FANCY" -ne 1 ]; then
+        printf "${CYAN}  [..] %s\n${NC}" "$msg"
+        "$@" >>"$INSTALL_LOG" 2>&1 || { local rc=$?; tail -n 15 "$INSTALL_LOG" >&2; return $rc; }
+        return 0
+    fi
+    "$@" >>"$INSTALL_LOG" 2>&1 &
+    local pid=$! i=0 rc=0
+    while kill -0 "$pid" 2>/dev/null; do
+        printf "\r${CYAN}  %s${NC}  %s\033[K" "${SPIN_FRAMES[$((i % 10))]}" "$msg"
+        i=$((i + 1)); sleep 0.1
+    done
+    wait "$pid" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        printf "\r${GREEN}  ✔${NC}  %s\033[K\n" "$msg"
+    else
+        printf "\r${RED}  ✘${NC}  %s\033[K\n" "$msg"
+        tail -n 15 "$INSTALL_LOG" >&2
+    fi
+    return $rc
+}
+
+show_logo() {
+    local rows=(
+"███╗   ██╗  ██████╗  ██╗      ████████╗ ██╗  ██╗ ██████╗ ██████╗   █████╗ "
+"████╗  ██║ ██╔═══██╗ ██║      ╚══██╔══╝ ██║  ██║ ╚═██╔═╝ ██╔══██╗ ██╔══██╗"
+"██╔██╗ ██║ ██║   ██║ ██║         ██║    ███████║   ██║   ██████╔╝ ███████║"
+"██║╚██╗██║ ██║   ██║ ██║         ██║    ██╔══██║   ██║   ██╔══██╗ ██╔══██║"
+"██║ ╚████║ ╚██████╔╝ ███████╗    ██║    ██║  ██║ ██████╗ ██║  ██║ ██║  ██║"
+"╚═╝  ╚═══╝  ╚═════╝  ╚══════╝    ╚═╝    ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝")
+    local colors=("0;255;215" "0;215;175" "56;189;248" "96;165;250" "129;140;248" "167;139;250")
+    local r
+    echo ""
+    for r in 0 1 2 3 4 5; do
+        printf "\033[1;38;2;%sm  %s\033[0m\n" "${colors[$r]}" "${rows[$r]}"
+        [ "$FANCY" -eq 1 ] && sleep 0.05
+    done
+    echo ""
+}
+
+show_logo
+printf "${GREEN}  ⚡ Nolthira Agent Orchestrator Installer\n${NC}"
 # Detect OS. Android/Termux reports Linux, so check its environment markers first.
 IS_TERMUX=0
 if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"/com.termux/"* ]]; then
@@ -223,6 +269,81 @@ printf "${GRAY}  Target OS: ${PLATFORM} · Home: ${NOLTHIRA_HOME}\n"
 printf "  ────────────────────────────────────────────────────────────\n${NC}"
 echo ""
 
+# Install missing system packages with whatever package manager this machine has.
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
+
+system_install() {  # system_install apt-pkgs... (names are mapped per package manager below)
+    local what="$1"; shift
+    if [ "$IS_TERMUX" -eq 1 ]; then
+        spin "Installing ${what} (pkg)" pkg install -y "$@"
+    elif [ "$PLATFORM" = "macOS" ]; then
+        command -v brew >/dev/null 2>&1 || return 1
+        spin "Installing ${what} (brew)" brew install "$@"
+    elif command -v apt-get >/dev/null 2>&1; then
+        [ -z "$SUDO" ] || $SUDO -v || return 1   # ask for the password up front, not inside the spinner
+        $SUDO apt-get update -qq >>"$INSTALL_LOG" 2>&1 || true
+        spin "Installing ${what} (apt)" $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+    elif command -v dnf >/dev/null 2>&1; then
+        spin "Installing ${what} (dnf)" $SUDO dnf install -y "$@"
+    elif command -v yum >/dev/null 2>&1; then
+        spin "Installing ${what} (yum)" $SUDO yum install -y "$@"
+    elif command -v pacman >/dev/null 2>&1; then
+        spin "Installing ${what} (pacman)" $SUDO pacman -S --noconfirm --needed "$@"
+    elif command -v zypper >/dev/null 2>&1; then
+        spin "Installing ${what} (zypper)" $SUDO zypper --non-interactive install "$@"
+    elif command -v apk >/dev/null 2>&1; then
+        spin "Installing ${what} (apk)" $SUDO apk add "$@"
+    else
+        return 1
+    fi
+}
+
+# Package names differ per distro; pick the right set for each tool.
+pkgs_for() {  # pkgs_for python|git|curl|node
+    if [ "$IS_TERMUX" -eq 1 ]; then
+        case "$1" in python) echo "python";; git) echo "git";; curl) echo "curl";; node) echo "nodejs";; esac
+    elif [ "$PLATFORM" = "macOS" ]; then
+        case "$1" in python) echo "python";; git) echo "git";; curl) echo "curl";; node) echo "node";; esac
+    elif command -v apt-get >/dev/null 2>&1; then
+        case "$1" in python) echo "python3 python3-venv python3-pip";; git) echo "git";; curl) echo "curl";; node) echo "nodejs npm";; esac
+    elif command -v pacman >/dev/null 2>&1; then
+        case "$1" in python) echo "python python-pip";; git) echo "git";; curl) echo "curl";; node) echo "nodejs npm";; esac
+    elif command -v apk >/dev/null 2>&1; then
+        case "$1" in python) echo "python3 py3-pip";; git) echo "git";; curl) echo "curl";; node) echo "nodejs npm";; esac
+    else
+        case "$1" in python) echo "python3 python3-pip";; git) echo "git";; curl) echo "curl";; node) echo "nodejs npm";; esac
+    fi
+}
+
+python_ok() {
+    local cmd
+    for cmd in python3 python python3.13 python3.12 python3.11 python3.10; do
+        command -v "$cmd" >/dev/null 2>&1 || continue
+        "$cmd" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null && return 0
+    done
+    return 1
+}
+
+ensure_tool() {  # ensure_tool label check-cmd key required(1/0)
+    local label="$1" check="$2" key="$3" required="$4"
+    if [ "$key" = "python" ]; then python_ok && return 0; else command -v "$check" >/dev/null 2>&1 && return 0; fi
+    # shellcheck disable=SC2046
+    if system_install "$label" $(pkgs_for "$key") && { [ "$key" = "python" ] && python_ok || command -v "$check" >/dev/null 2>&1; }; then
+        return 0
+    fi
+    if [ "$required" -eq 1 ]; then
+        printf "${RED}  [X] ${label} is required and could not be installed automatically.\n${NC}"
+        return 1
+    fi
+    printf "${YELLOW}  [!] ${label} could not be installed automatically; features that need it will be unavailable.\n${NC}"
+    return 0
+}
+
+stage "Python 3.10+"
+ensure_tool "Python 3.10+" python3 python 1 || true
+command -v curl >/dev/null 2>&1 || ensure_tool "curl" curl curl 0
+
 # 1. Locate suitable Python 3.10+
 PYTHON_BIN=""
 for cmd in python3 python python3.13 python3.12 python3.11 python3.10; do
@@ -255,12 +376,21 @@ fi
 
 printf "${GREEN}  [OK] Found Python ($PYTHON_BIN)\n${NC}"
 
-# 2. Verify Git
+# 2. Verify Git (installed automatically when missing)
+stage "Git"
+ensure_tool "Git" git git 1 || true
 if ! command -v git >/dev/null 2>&1; then
     printf "${RED}  [X] Git is required but not found. Please install git.\n${NC}"
     exit 1
 fi
 printf "${GREEN}  [OK] Found Git\n${NC}"
+
+# 2b. Node.js provides npx for MCP servers (e.g. Playwright). Optional.
+stage "Node.js (npx)"
+ensure_tool "Node.js" npx node 0
+if command -v npx >/dev/null 2>&1; then
+    printf "${GREEN}  [OK] Found Node.js ($(node --version 2>/dev/null || echo unknown))\n${NC}"
+fi
 
 # 3. Migrate legacy ~/.nexus into canonical ~/.nolthira.
 LEGACY_HOME="${HOME}/.nexus"
@@ -314,6 +444,7 @@ mkdir -p "${NOLTHIRA_HOME}"
 mkdir -p "${BIN_DIR}"
 
 # 4. Clone or update repository
+stage "Engine Nolthira"
 if [ -d "${ENGINE_DIR}/.git" ]; then
     printf "${CYAN}  [..] Updating existing Nolthira engine...\n${NC}"
     cd "${ENGINE_DIR}"
@@ -334,6 +465,7 @@ rm -rf "${ENGINE_DIR}/website" "${ENGINE_DIR}/tests" "${ENGINE_DIR}/install.ps1"
 printf "${GREEN}  [OK] Nolthira Engine ready at ${ENGINE_DIR}\n${NC}"
 
 # 5. Create or verify virtual environment with auto-recovery
+stage "Virtual environment"
 VENV_PYTHON="${VENV_DIR}/bin/python"
 USE_VENV=0
 
@@ -395,6 +527,7 @@ if [ "$IS_TERMUX" -eq 1 ] && [ "$USE_VENV" -ne 1 ]; then
     exit 1
 fi
 
+stage "Dependensi"
 printf "${CYAN}  [..] Installing Nolthira core dependencies...\n${NC}"
 if [ "$IS_TERMUX" -eq 1 ]; then
     # Limit native Rust compilation parallelism to reduce memory pressure on phones.
@@ -414,9 +547,9 @@ if [ "$IS_TERMUX" -eq 1 ]; then
 else
     if [ "$USE_VENV" -eq 1 ]; then
         "${VENV_PYTHON}" -m pip install --quiet --upgrade pip 2>/dev/null || true
-        "${VENV_PYTHON}" -m pip install --quiet -r "${ENGINE_DIR}/requirements.txt"
+        spin "Installing core dependencies" "${VENV_PYTHON}" -m pip install --quiet -r "${ENGINE_DIR}/requirements.txt"
         printf "${CYAN}  [..] Installing optional desktop GUI dependencies...\n${NC}"
-        "${RUN_PYTHON}" -m pip install --quiet "${ENGINE_DIR}[desktop]"
+        spin "Installing desktop dependencies" "${RUN_PYTHON}" -m pip install --quiet "${ENGINE_DIR}[desktop]"
     else
         # Handles Debian/Ubuntu PEP 668 externally-managed environments.
         "$PYTHON_BIN" -m pip install --user --quiet --break-system-packages -r "${ENGINE_DIR}/requirements.txt" 2>/dev/null || \
@@ -483,6 +616,7 @@ EOF
 fi
 
 # 8. Create launcher scripts in ~/.nolthira/bin
+stage "Launcher & PATH"
 LAUNCHER="${BIN_DIR}/nolthira"
 cat <<EOF > "${LAUNCHER}"
 #!/usr/bin/env bash
@@ -656,6 +790,10 @@ if [ "$ADDED_TO_PROFILE" -eq 1 ]; then
 fi
 
 echo ""
+BAR=""
+for _i in $(seq 1 60); do BAR="${BAR}━"; done
+printf "${CYAN}  %s${NC} 100%%\n" "$BAR"
+rm -f "$INSTALL_LOG" 2>/dev/null || true
 printf "  ────────────────────────────────────────────────────────────\n"
 printf "${GREEN}  ✨ Nolthira Agent Orchestrator has been successfully installed!\n${NC}"
 echo ""

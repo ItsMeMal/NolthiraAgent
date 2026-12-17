@@ -5,53 +5,157 @@
 
 $ErrorActionPreference = "Stop"
 
-Write-Host ""
-Write-Host "  ███╗   ██╗  ██████╗  ██╗      ████████╗ ██╗  ██╗ ╔══════╗ ██████╗   █████╗ " -ForegroundColor Cyan
-Write-Host "  ████╗  ██║ ██╔═══██╗ ██║      ╚══██╔══╝ ██║  ██║ ╚══╗╔══╝ ██╔══██╗ ██╔══██╗" -ForegroundColor Cyan
-Write-Host "  ██╔██╗ ██║ ██║   ██║ ██║         ██║    ███████║    ║║    ██████╔╝ ███████║" -ForegroundColor Cyan
-Write-Host "  ██║╚██╗██║ ██║   ██║ ██║         ██║    ██╔══██║    ║║    ██╔══██╗ ██╔══██║" -ForegroundColor Cyan
-Write-Host "  ██║ ╚████║ ╚██████╔╝ ███████╗    ██║    ██║  ██║ ╔══╝╚══╗ ██║  ██║ ██║  ██║" -ForegroundColor Cyan
-Write-Host "  ╚═╝  ╚═══╝  ╚═════╝  ╚══════╝    ╚═╝    ╚═╝  ╚═╝ ╚══════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝" -ForegroundColor Cyan
-Write-Host ""
+# Animated output only on a real VT-capable terminal; plain text otherwise (pipes, old consoles).
+$script:Fancy = $false
+try {
+    $script:Fancy = (-not [Console]::IsOutputRedirected) -and (-not $env:NO_COLOR) -and ($env:WT_SESSION -or $Host.UI.SupportsVirtualTerminal)
+} catch { $script:Fancy = $false }
+$script:TotalStages = 7
+$script:StageNo = 0
+$script:SpinFrames = @("⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏")
+
+function Show-Logo {
+    $rows = @(
+    "███╗   ██╗  ██████╗  ██╗      ████████╗ ██╗  ██╗ ██████╗ ██████╗   █████╗ ",
+    "████╗  ██║ ██╔═══██╗ ██║      ╚══██╔══╝ ██║  ██║ ╚═██╔═╝ ██╔══██╗ ██╔══██╗",
+    "██╔██╗ ██║ ██║   ██║ ██║         ██║    ███████║   ██║   ██████╔╝ ███████║",
+    "██║╚██╗██║ ██║   ██║ ██║         ██║    ██╔══██║   ██║   ██╔══██╗ ██╔══██║",
+    "██║ ╚████║ ╚██████╔╝ ███████╗    ██║    ██║  ██║ ██████╗ ██║  ██║ ██║  ██║",
+    "╚═╝  ╚═══╝  ╚═════╝  ╚══════╝    ╚═╝    ╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═╝ ╚═╝  ╚═╝"
+    )
+    $esc = [char]27
+    $colors = @("0;255;215","0;215;175","56;189;248","96;165;250","129;140;248","167;139;250")
+    Write-Host ""
+    for ($r = 0; $r -lt $rows.Count; $r++) {
+        if ($script:Fancy) {
+            Write-Host ("  $esc[1;38;2;{0}m{1}$esc[0m" -f $colors[$r], $rows[$r])
+            Start-Sleep -Milliseconds 50
+        } else {
+            Write-Host ("  " + $rows[$r]) -ForegroundColor Cyan
+        }
+    }
+    Write-Host ""
+}
+
+function Write-Stage {
+    param([string]$Title)
+    $script:StageNo++
+    Write-Host ("  [{0}/{1}] " -f $script:StageNo, $script:TotalStages) -ForegroundColor DarkGray -NoNewline
+    Write-Host $Title -ForegroundColor White
+}
+
+# Run an external command with a spinner; output goes to a log and is shown only on failure.
+function Invoke-Spin {
+    param([string]$Message, [string]$File, [string[]]$ArgList)
+    $out = Join-Path $env:TEMP "nolthira-install.out.log"
+    $err = Join-Path $env:TEMP "nolthira-install.err.log"
+    $quoted = ($ArgList | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join " "
+    $p = Start-Process -FilePath $File -ArgumentList $quoted -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $p.Handle
+    $i = 0
+    if (-not $script:Fancy) { Write-Host "  [..] $Message" -ForegroundColor Cyan }
+    while (-not $p.HasExited) {
+        if ($script:Fancy) {
+            Write-Host -NoNewline ("`r  {0}  {1}        " -f $script:SpinFrames[$i % 10], $Message) -ForegroundColor Cyan
+        }
+        $i++
+        Start-Sleep -Milliseconds 100
+    }
+    $p.WaitForExit()
+    $code = $p.ExitCode
+    if ($script:Fancy) { Write-Host -NoNewline "`r" }
+    if ($code -eq 0) {
+        Write-Host "  ✔  $Message                    " -ForegroundColor Green
+    } else {
+        Write-Host "  ✘  $Message (exit code $code)" -ForegroundColor Red
+        foreach ($f in @($err, $out)) {
+            if (Test-Path $f) { Get-Content $f -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      $_" -ForegroundColor DarkGray } }
+        }
+    }
+    return $code
+}
+
+# Pick up PATH changes made by freshly installed tools without restarting the shell.
+function Update-SessionPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ";"
+}
+
+# Install a missing tool through winget (ships with Windows 10/11). Returns $true when it succeeded.
+function Install-WithWinget {
+    param([string]$Label, [string]$Id)
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if (-not $winget) { return $false }
+    try {
+        $code = Invoke-Spin -Message "Installing $Label (winget)" -File $winget.Source -ArgList @(
+            "install", "-e", "--id", $Id, "--silent", "--accept-source-agreements", "--accept-package-agreements")
+    } catch {
+        Write-Host "  [!] winget could not install ${Label}: $($_.Exception.Message)" -ForegroundColor Yellow
+        $code = 1
+    }
+    Update-SessionPath
+    return ($code -eq 0)
+}
+
+# Return the first Python command that really runs and is 3.10+ (skips the Microsoft Store stub).
+function Find-Python {
+    foreach ($candidate in @("python", "py", "python3")) {
+        if (-not (Get-Command $candidate -ErrorAction SilentlyContinue)) { continue }
+        try {
+            $v = & $candidate -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $v) {
+                $parts = "$v".Trim().Split(".")
+                if ([int]$parts[0] -gt 3 -or ([int]$parts[0] -eq 3 -and [int]$parts[1] -ge 10)) { return $candidate }
+            }
+        } catch {}
+    }
+    return $null
+}
+
+Show-Logo
 Write-Host "  ⚡ Nolthira Agent Orchestrator Installer" -ForegroundColor Green
 Write-Host "  Target OS: Windows · Home: $env:USERPROFILE\.nolthira" -ForegroundColor DarkGray
 Write-Host "  ────────────────────────────────────────────────────────────" -ForegroundColor DarkGray
 Write-Host ""
 
-# 1. Verify Python installation
-$pythonCmd = $null
-if (Get-Command python -ErrorAction SilentlyContinue) {
-    $pythonCmd = "python"
-} elseif (Get-Command py -ErrorAction SilentlyContinue) {
-    $pythonCmd = "py"
-} elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
-    $pythonCmd = "python3"
-}
-
+# 1. Verify Python installation (installed automatically through winget when missing)
+Write-Stage "Python 3.10+"
+$pythonCmd = Find-Python
 if (-not $pythonCmd) {
-    Write-Host "  [X] Python 3.10+ is required but not found." -ForegroundColor Red
-    Write-Host "      Please install Python from https://www.python.org/ or Microsoft Store." -ForegroundColor Yellow
+    Install-WithWinget -Label "Python 3.12" -Id "Python.Python.3.12" | Out-Null
+    $pythonCmd = Find-Python
+}
+if (-not $pythonCmd) {
+    Write-Host "  [X] Python 3.10+ is required but could not be installed automatically." -ForegroundColor Red
+    Write-Host "      Please install Python from https://www.python.org/ or Microsoft Store, then rerun this installer." -ForegroundColor Yellow
     exit 1
 }
-
-# Verify Python version >= 3.10
 $pyVer = & $pythonCmd -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
-$pyMajor = [int]$pyVer.Split(".")[0]
-$pyMinor = [int]$pyVer.Split(".")[1]
-
-if ($pyMajor -lt 3 -or ($pyMajor -eq 3 -and $pyMinor -lt 10)) {
-    Write-Host "  [X] Python version is $pyVer. Nolthira requires Python 3.10 or higher." -ForegroundColor Red
-    exit 1
-}
 Write-Host "  [OK] Found Python $pyVer ($pythonCmd)" -ForegroundColor Green
 
-# 2. Verify Git installation
+# 2. Verify Git installation (installed automatically through winget when missing)
+Write-Stage "Git"
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    Write-Host "  [X] Git is required but not found." -ForegroundColor Red
-    Write-Host "      Please install Git from https://git-scm.com/download/win" -ForegroundColor Yellow
+    Install-WithWinget -Label "Git" -Id "Git.Git" | Out-Null
+}
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host "  [X] Git is required but could not be installed automatically." -ForegroundColor Red
+    Write-Host "      Please install Git from https://git-scm.com/download/win, then rerun this installer." -ForegroundColor Yellow
     exit 1
 }
 Write-Host "  [OK] Found Git" -ForegroundColor Green
+
+# 2b. Node.js provides npx for MCP servers (for example Playwright). Optional.
+Write-Stage "Node.js (npx)"
+if (-not (Get-Command npx -ErrorAction SilentlyContinue)) {
+    Install-WithWinget -Label "Node.js LTS" -Id "OpenJS.NodeJS.LTS" | Out-Null
+}
+if (Get-Command npx -ErrorAction SilentlyContinue) {
+    Write-Host "  [OK] Found Node.js ($(& node --version 2>$null))" -ForegroundColor Green
+} else {
+    Write-Host "  [!] Node.js is not available; MCP servers that use npx will be unavailable." -ForegroundColor Yellow
+}
 
 # 3. Migrate legacy ~/.nexus into canonical ~/.nolthira.
 $legacyHome = Join-Path $env:USERPROFILE ".nexus"
@@ -96,6 +200,7 @@ New-Item -ItemType Directory -Force -Path $nolthiraHome | Out-Null
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
 # 4. Clone or update repository
+Write-Stage "Engine Nolthira"
 if (Test-Path (Join-Path $engineDir ".git")) {
     Write-Host "  [..] Updating existing Nolthira engine..." -ForegroundColor Cyan
     Push-Location $engineDir
@@ -133,6 +238,7 @@ foreach ($target in $pruneTargets) {
 Write-Host "  [OK] Nolthira Engine ready at $engineDir" -ForegroundColor Green
 
 # 5. Create or verify virtualenv
+Write-Stage "Virtual environment"
 $venvPython = Join-Path (Join-Path $venvDir "Scripts") "python.exe"
 if (-not (Test-Path $venvPython)) {
     Write-Host "  [..] Creating isolated virtual environment..." -ForegroundColor Cyan
@@ -140,14 +246,15 @@ if (-not (Test-Path $venvPython)) {
 }
 
 # 6. Install dependencies
+Write-Stage "Dependensi"
 Write-Host "  [..] Installing Nolthira core and desktop dependencies..." -ForegroundColor Cyan
 $reqFile = Join-Path $engineDir "requirements.txt"
 & $venvPython -m pip install --quiet --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip in the Nolthira virtual environment." }
-& $venvPython -m pip install --quiet -r $reqFile
-if ($LASTEXITCODE -ne 0) { throw "Failed to install Nolthira core dependencies." }
-& $venvPython -m pip install --quiet "$($engineDir)[desktop]"
-if ($LASTEXITCODE -ne 0) { throw "Failed to install Nolthira desktop GUI dependencies." }
+$code = Invoke-Spin -Message "Installing core dependencies" -File $venvPython -ArgList @("-m", "pip", "install", "--quiet", "-r", $reqFile)
+if ($code -ne 0) { throw "Failed to install Nolthira core dependencies." }
+$code = Invoke-Spin -Message "Installing desktop dependencies" -File $venvPython -ArgList @("-m", "pip", "install", "--quiet", "$($engineDir)[desktop]")
+if ($code -ne 0) { throw "Failed to install Nolthira desktop GUI dependencies." }
 Write-Host "  [OK] Core and desktop dependencies installed successfully." -ForegroundColor Green
 
 # Verify the engine package can actually be imported before reporting success.
@@ -188,6 +295,7 @@ NOLTHIRA_TEMPERATURE=0.7
 }
 
 # 8. Create launcher scripts in ~/.nolthira/bin
+Write-Stage "Launcher & PATH"
 $launcherCmd = Join-Path $binDir "nolthira.cmd"
 $launcherPs1 = Join-Path $binDir "nolthira.ps1"
 
@@ -260,6 +368,7 @@ foreach ($targetDir in $standardDirs) {
 }
 
 Write-Host ""
+Write-Host ("  " + ("━" * 60) + " 100%") -ForegroundColor Cyan
 Write-Host "  ────────────────────────────────────────────────────────────" -ForegroundColor DarkGray
 Write-Host "  ✨ Nolthira Agent Orchestrator has been successfully installed!" -ForegroundColor Green
 Write-Host ""
