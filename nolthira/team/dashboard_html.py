@@ -309,6 +309,22 @@ select.select:focus { outline: none; border-color: var(--accent); }
 .btn-danger:hover { background: color-mix(in srgb, var(--danger) 20%, transparent); }
 
 /* History */
+.staff-wrap { padding: 12px 12px 6px; border-bottom: 1px solid var(--border); }
+.staff-list { max-height: 262px; overflow-y: auto; margin-top: 6px; }
+.staff { display: grid; grid-template-columns: 8px 1fr auto; gap: 9px; align-items: center; padding: 6px 8px; border-radius: var(--r-sm); }
+.staff:hover { background: var(--surface); }
+.staff .sdot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.staff.working .sdot { background: var(--accent); box-shadow: 0 0 0 3px rgba(20,241,217,.16); animation: staffPulse 1.4s ease-in-out infinite; }
+@keyframes staffPulse { 50% { box-shadow: 0 0 0 5px rgba(20,241,217,.04); } }
+.staff .snm { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.staff .srl { font-size: 11px; color: var(--text-3); margin-left: 6px; font-weight: 400; }
+.staff .ssub { font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; margin-top: 1px; }
+.staff.working .ssub { color: var(--accent); }
+.staff .sst { font-size: 10.5px; color: var(--accent); font-family: var(--mono); }
+.queue-wrap { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.queue-item { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--text-2); padding: 5px 0; }
+.queue-item b { font-family: var(--mono); font-size: 10.5px; color: var(--lead); background: rgba(167,139,250,.12); border-radius: 4px; padding: 1px 6px; font-weight: 500; }
+.queue-item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history-wrap { padding: 12px; flex: 1; overflow-y: auto; }
 .history-empty { padding: 16px 8px; font-size: 12px; color: var(--text-3); }
 .history-item {
@@ -995,6 +1011,22 @@ select.select:focus { outline: none; border-color: var(--accent); }
       </div>
     </div>
 
+    <div class="staff-wrap">
+      <div class="rail-heading">
+        <span>Karyawan</span>
+        <span class="count-pill" id="staff-count">0</span>
+      </div>
+      <div class="staff-list" id="staff-list"></div>
+    </div>
+
+    <div class="queue-wrap" id="queue-wrap" style="display:none">
+      <div class="rail-heading" style="margin-bottom:4px">
+        <span>Antrian</span>
+        <span class="count-pill" id="queue-count">0</span>
+      </div>
+      <div id="queue-list"></div>
+    </div>
+
     <div class="history-wrap">
       <div class="rail-heading">
         <span>Mission History</span>
@@ -1083,6 +1115,11 @@ function connectWS() {
       document.getElementById('model-chip').textContent = msg.model || '-';
       setConnection(!!msg.connected);
       renderRoleChips(msg.roles || []);
+      for (const r of (msg.roles || [])) roleNames[r.id] = r.name;
+      staffList = msg.roster || [];
+      queueList = msg.queue || [];
+      renderStaff();
+      renderQueue();
       historyList = msg.history || [];
       renderHistory();
       if (msg.current_run && msg.current_run.id) {
@@ -1134,6 +1171,12 @@ function connectWS() {
         renderHistory();
       }
       updateRunControls(false);
+    } else if (msg.type === 'roster_update') {
+      staffList = msg.roster || [];
+      renderStaff();
+    } else if (msg.type === 'queue_update') {
+      queueList = msg.queue || [];
+      renderQueue();
     } else if (msg.type === 'history_update') {
       historyList = msg.history || [];
       renderHistory();
@@ -1161,11 +1204,39 @@ function setConnection(online) {
   btn.disabled = !online;
 }
 
+let staffList = [];
+let queueList = [];
+let roleNames = { lead: 'Team Lead' };
+
+function renderStaff() {
+  const box = document.getElementById('staff-list');
+  if (!box) return;
+  const working = staffList.filter(e => e.state === 'working').length;
+  document.getElementById('staff-count').textContent = `${working} bekerja \u00b7 ${staffList.length}`;
+  box.innerHTML = staffList.map(e => {
+    const w = e.state === 'working';
+    const sub = w ? (e.current_task || 'Bekerja') : `Standby \u00b7 ${e.tasks_done || 0} tugas selesai`;
+    return `<div class="staff ${w ? 'working' : ''}"><span class="sdot"></span><div><div><span class="snm">${esc(e.name)}</span><span class="srl">${esc(roleNames[e.role_id] || e.role_id)}</span></div><div class="ssub" title="${esc(sub)}">${esc(sub)}</div></div><span class="sst">${w ? 'bekerja' : ''}</span></div>`;
+  }).join('');
+}
+
+function renderQueue() {
+  const wrap = document.getElementById('queue-wrap');
+  const waiting = queueList.filter(q => !q.started);
+  wrap.style.display = waiting.length ? '' : 'none';
+  document.getElementById('queue-count').textContent = waiting.length;
+  const n0 = queueList.length - waiting.length;
+  document.getElementById('queue-list').innerHTML = waiting.map((q, i) =>
+    `<div class="queue-item"><b>#${n0 + i + 1}</b><span title="${esc(q.task)}">${esc(q.task)}</span></div>`).join('');
+}
+
 function updateRunControls(running) {
   const stopBtn = document.getElementById('stop-btn');
   const runBtn = document.getElementById('run-btn');
   stopBtn.style.display = running ? 'inline-flex' : 'none';
-  runBtn.disabled = running || !ws || ws.readyState !== WebSocket.OPEN;
+  runBtn.disabled = !ws || ws.readyState !== WebSocket.OPEN;
+  const label = runBtn.querySelector('span');
+  if (label) label.textContent = running ? 'Tambah ke antrian' : 'Launch Team';
 }
 
 function renderRoleChips(roles) {
