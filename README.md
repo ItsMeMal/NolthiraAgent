@@ -21,6 +21,7 @@ An autonomous, persistent, universal, and self-improving AI Agent Orchestrator b
    - Interactive arrow-key session browser to restore and continue past conversation sessions.
 6. **Model Context Protocol (MCP)**:
    - Full support for industry-standard MCP servers via `.mcp.json` / `mcp_servers.json` (`/mcp`).
+   - GitHub MCP through your GitHub App (no personal token): `/github mcp` registers the official `github-mcp-server` (binary or Docker) with the App credentials; the agent can only do what the App's permissions allow.
 7. **Modular Plugins (`plugins/`)**:
    - Extensible `plugins/` directory (`/plugins`) to load dynamic custom tools and agent behaviors.
 8. **Security & Anti-Jailbreak Guardrails (`/security`)**:
