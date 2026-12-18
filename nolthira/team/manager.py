@@ -517,6 +517,7 @@ class TeamManager:
         async def _work(t: TeamTask, role_id: str) -> None:
             role = BUILTIN_ROLES_BY_ID.get(role_id, BUILTIN_ROLES[1])
             employee = self.roster.start_work(role_id, t.title)
+            await board.emit("roster_update", {"run_id": board.id, "roster": self.roster.snapshot()})
             await board.update_task(t.id, status="in_progress")
             ctx = self._format_context_for_task(board, t)
             ctx = self.roster.briefing(role_id, role.name) + ("\n\n" + ctx if ctx else "")
