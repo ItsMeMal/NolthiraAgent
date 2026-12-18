@@ -1310,6 +1310,20 @@ async def main_async():
                 elif cmd == "/github":
                     from nolthira.github_app.commands import handle_github_command, HELP_TEXT
                     gh_args = text.strip().split()[1:]
+                    if gh_args and gh_args[0].lower() == "mcp":
+                        from nolthira.github_app import mcp as gh_mcp
+                        if len(gh_args) > 1 and gh_args[1].lower() == "status":
+                            for _line in gh_mcp.status_lines(mcp_manager):
+                                console.print(f"  {_line}")
+                            console.print()
+                        else:
+                            async def _gh_mcp_say(msg: str) -> None:
+                                console.print(f"  {msg}")
+                            console.print()
+                            if await gh_mcp.setup(mcp_manager, registry, _gh_mcp_say):
+                                tools = registry.get_all()
+                            console.print()
+                        continue
                     _gh_replies = []
                     async def _gh_send(t):
                         _gh_replies.append(t)

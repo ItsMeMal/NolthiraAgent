@@ -13,6 +13,8 @@ Commands (all prefixed with /github in gateway; bare subcommands in CLI):
   /github comment <owner/repo> <number> <text>
   /github review <owner/repo> <pr_number> <APPROVE|REQUEST_CHANGES|COMMENT> <body>
   /github setup             — interactive wizard to configure App creds in .env
+  /github mcp               — connect the official GitHub MCP server through the App (CLI)
+  /github mcp status        — show GitHub MCP server state
 """
 
 from __future__ import annotations
@@ -386,4 +388,6 @@ HELP_TEXT = """🐙 **GitHub App Commands:**
   `/github diff <owner/repo> <pr#>`          — show PR diff
   `/github comment <owner/repo> <#> <text>`  — post comment
   `/github review <owner/repo> <pr#> APPROVE|REQUEST_CHANGES|COMMENT <body>`
-  `/github setup`                            — show setup instructions"""
+  `/github setup`                            — show setup instructions
+  `/github mcp`                              — connect the official GitHub MCP server via the App (CLI)
+  `/github mcp status`                       — GitHub MCP server state (CLI)"""
