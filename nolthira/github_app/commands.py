@@ -12,7 +12,7 @@ Commands (all prefixed with /github in gateway; bare subcommands in CLI):
   /github diff <owner/repo> <pr_number>
   /github comment <owner/repo> <number> <text>
   /github review <owner/repo> <pr_number> <APPROVE|REQUEST_CHANGES|COMMENT> <body>
-  /github setup             — interactive wizard to configure App creds in .env
+  /github setup             — show the link to install the Nolthira GitHub App
   /github mcp               — connect the official GitHub MCP server through the App (CLI)
   /github mcp status        — show GitHub MCP server state
 """
@@ -353,24 +353,22 @@ async def _cmd_review(client, args, send):
 # Setup wizard (writes to .env)
 # ---------------------------------------------------------------------------
 
+DEFAULT_APP_SLUG = "nexnolt-devtools-by-itsmemal"
+
+
+def install_url() -> str:
+    slug = os.environ.get("GITHUB_APP_SLUG", "").strip() or DEFAULT_APP_SLUG
+    return f"https://github.com/apps/{slug}/installations/new"
+
+
 async def _cmd_setup(send):
     await send(
-        "⚙️ **GitHub App Setup**\n\n"
-        "Add these to your `.env` file:\n"
-        "```\n"
-        "GITHUB_APP_ID=<your App ID from GitHub App settings>\n"
-        "GITHUB_INSTALLATION_ID=<installation ID>\n"
-        "GITHUB_APP_PRIVATE_KEY_PATH=<path to .pem file>\n"
-        "# OR inline PEM (replace newlines with \\n):\n"
-        "# GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\\n...\\n-----END RSA PRIVATE KEY-----\n"
-        "GITHUB_WEBHOOK_SECRET=<optional, for webhook gateway>\n"
-        "GITHUB_WEBHOOK_PORT=8765\n"
-        "```\n\n"
-        "**To find your Installation ID:**\n"
-        "1. Go to `github.com/settings/installations`\n"
-        "2. Click your app → URL contains the installation ID\n"
-        "   e.g. `...installations/12345678` → ID is `12345678`\n\n"
-        "After saving `.env`, restart Nolthira Agent or run `/github status` to verify."
+        "🐙 **Install GitHub App Nolthira**\n\n"
+        "Buka link ini di browser, pilih akun/repo, lalu klik **Install**:\n\n"
+        f"  {install_url()}\n\n"
+        "Setelah selesai, ID di URL halaman installation "
+        "(`.../installations/12345678`) adalah `GITHUB_INSTALLATION_ID`.\n"
+        "Cek koneksi dengan `/github status`, lalu `/github mcp`."
     )
 
 
@@ -388,6 +386,6 @@ HELP_TEXT = """🐙 **GitHub App Commands:**
   `/github diff <owner/repo> <pr#>`          — show PR diff
   `/github comment <owner/repo> <#> <text>`  — post comment
   `/github review <owner/repo> <pr#> APPROVE|REQUEST_CHANGES|COMMENT <body>`
-  `/github setup`                            — show setup instructions
+  `/github setup`                            — link to install the Nolthira GitHub App
   `/github mcp`                              — connect the official GitHub MCP server via the App (CLI)
   `/github mcp status`                       — GitHub MCP server state (CLI)"""
