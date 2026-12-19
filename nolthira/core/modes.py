@@ -55,6 +55,7 @@ AGENT_MODES: Dict[str, AgentMode] = {
             "## Operating Mode: PLAN (Read-Only Architect)\n"
             "- You are strictly in **PLAN / READ-ONLY** mode. Mutating files or running shell commands is disabled.\n"
             "- Inspect relevant skills (`read_skill`), files (`read_file`, `list_dir`, `search_files`), and web docs.\n"
+            "- PLAN mode still requires evidence: use the read-only tools to verify facts first. Do not name a root cause or a config change as the answer without evidence, label unverified items as hypotheses, and do not assume where services/hosts live — ask one short question when that is unknown.\n"
             "- Output a structured, actionable architecture & step-by-step implementation blueprint (files, interfaces, edge cases, verification steps) ready to execute once the user switches back to `auto` or `code`."
         ),
     ),
