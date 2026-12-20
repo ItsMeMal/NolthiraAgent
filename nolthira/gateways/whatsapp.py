@@ -1,4 +1,5 @@
 import os
+import base64
 import json
 import asyncio
 import hashlib
@@ -8,7 +9,7 @@ from typing import List, Optional, Dict, Any
 
 import httpx
 
-from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list
+from .base import BaseGateway, GatewayMessage, MAX_ATTACHMENT_BYTES, chunk_text, parse_allow_list, save_attachment_bytes
 
 
 class WhatsAppGateway(BaseGateway):
@@ -200,8 +201,15 @@ class WhatsAppGateway(BaseGateway):
                             body = reply_obj.get("title", "") if isinstance(reply_obj, dict) else ""
                         else:
                             body = ""
+                        media: List[Dict[str, Any]] = []
+                        if msg_type in ("image", "document", "audio", "video", "sticker"):
+                            obj = message.get(msg_type) or {}
+                            if isinstance(obj, dict) and obj.get("id"):
+                                media.append({"kind": "meta", "id": str(obj["id"]), "name": obj.get("filename") or msg_type, "mime": obj.get("mime_type", "")})
+                                if not body:
+                                    body = str(obj.get("caption") or "")
                         sender = str(message.get("from", ""))
-                        if sender and body:
+                        if sender and (body or media):
                             extracted.append(GatewayMessage(
                                 platform="whatsapp",
                                 user_id=self.normalize_phone(sender),
@@ -209,7 +217,7 @@ class WhatsAppGateway(BaseGateway):
                                 text=str(body),
                                 display_name=contacts.get(sender, ""),
                                 message_id=str(message.get("id", "")),
-                                metadata={"source": "meta_cloud", "raw": message},
+                                metadata={"source": "meta_cloud", "raw": message, "media": media},
                             ))
             return extracted
 
@@ -234,7 +242,19 @@ class WhatsAppGateway(BaseGateway):
                 or (image.get("caption") if isinstance(image, dict) else "")
                 or ""
             )
-            if remote_jid and body:
+            media = []
+            for mtype in ("imageMessage", "documentMessage", "videoMessage", "audioMessage"):
+                mobj = msg_obj.get(mtype)
+                if isinstance(mobj, dict):
+                    b64 = data.get("base64") or msg_obj.get("base64") or mobj.get("base64")
+                    media.append({
+                        "kind": "bridge", "url": mobj.get("url") if str(mobj.get("url", "")).startswith("http") else "",
+                        "base64": b64 or "", "name": mobj.get("fileName") or mtype.replace("Message", ""),
+                        "mime": mobj.get("mimetype", ""),
+                    })
+                    if not body:
+                        body = str(mobj.get("caption") or "")
+            if remote_jid and (body or media):
                 extracted.append(GatewayMessage(
                     platform="whatsapp",
                     user_id=self.normalize_phone(sender),
@@ -243,7 +263,7 @@ class WhatsAppGateway(BaseGateway):
                     display_name=str(data.get("pushName", "")),
                     is_group=is_group,
                     message_id=str(key.get("id", "")),
-                    metadata={"source": "baileys", "raw": payload},
+                    metadata={"source": "baileys", "raw": payload, "media": media},
                 ))
             return extracted
 
@@ -260,7 +280,16 @@ class WhatsAppGateway(BaseGateway):
             or chat_id
         )
         body = str(payload.get("text") or payload.get("message") or payload.get("body") or "")
-        if chat_id and body:
+        media = []
+        raw_media = payload.get("attachments") or payload.get("media") or []
+        if isinstance(raw_media, dict):
+            raw_media = [raw_media]
+        for item in raw_media if isinstance(raw_media, list) else []:
+            if isinstance(item, dict) and (item.get("url") or item.get("base64")):
+                media.append({"kind": "bridge", "url": item.get("url", ""), "base64": item.get("base64", ""),
+                              "name": item.get("filename") or item.get("name") or "file",
+                              "mime": item.get("mimetype") or item.get("mime") or ""})
+        if chat_id and (body or media):
             extracted.append(GatewayMessage(
                 platform="whatsapp",
                 user_id=self.normalize_phone(sender),
@@ -269,7 +298,7 @@ class WhatsAppGateway(BaseGateway):
                 display_name=str(payload.get("name") or payload.get("pushName") or ""),
                 is_group=is_group,
                 message_id=str(payload.get("messageId") or payload.get("id") or ""),
-                metadata={"source": "bridge", "raw": payload},
+                metadata={"source": "bridge", "raw": payload, "media": media},
             ))
 
         return extracted
@@ -285,8 +314,42 @@ class WhatsAppGateway(BaseGateway):
             self._seen_message_ids.pop(next(iter(self._seen_message_ids)))
         return False
 
+    async def _resolve_media(self, gmsg: GatewayMessage) -> None:
+        """Download media announced by the webhook and attach it to the message."""
+        media = (gmsg.metadata or {}).get("media") or []
+        if not media:
+            return
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            for item in media:
+                try:
+                    data = b""
+                    if item.get("kind") == "meta":
+                        headers = {"Authorization": f"Bearer {self.api_token}"}
+                        meta = await client.get(f"https://graph.facebook.com/v21.0/{item['id']}", headers=headers)
+                        url = meta.json().get("url") if meta.status_code == 200 else None
+                        if url:
+                            r = await client.get(url, headers=headers)
+                            data = r.content if r.status_code == 200 else b""
+                    elif item.get("base64"):
+                        data = base64.b64decode(item["base64"])
+                    elif item.get("url"):
+                        headers = {"Authorization": f"Bearer {self.bridge_token}"} if self.bridge_token else {}
+                        r = await client.get(item["url"], headers=headers)
+                        data = r.content if r.status_code == 200 else b""
+                    if not data:
+                        continue
+                    name = item.get("name") or "file"
+                    if "." not in name and item.get("mime") and "/" in item["mime"]:
+                        name += "." + item["mime"].split("/")[-1].split(";")[0]
+                    rec = save_attachment_bytes(data, name, "whatsapp", gmsg.chat_id, item.get("mime", ""))
+                    if rec:
+                        gmsg.attachments.append(rec)
+                except Exception as exc:
+                    self.log("WARN", f"WhatsApp media download failed: {exc}")
+
     async def _handle_parsed_message(self, gmsg: GatewayMessage) -> Optional[str]:
         try:
+            await self._resolve_media(gmsg)
             reply = await self.process_message(gmsg)
             if reply and not await self.send_text(gmsg.chat_id, reply):
                 self.log("ERROR", f"Reply delivery failed for message {gmsg.message_id or '(no id)'}: {self.last_error or 'unknown error'}")
@@ -368,6 +431,7 @@ class WhatsAppGateway(BaseGateway):
             # Sync replies are reserved for trusted local bridge test clients.
             sync_mode = payload.get("sync") is True and not self.is_cloud_api()
             if sync_mode and msgs:
+                await self._resolve_media(msgs[0])
                 reply = await self.process_message(msgs[0])
                 return JSONResponse({"ok": True, "reply": reply})
 

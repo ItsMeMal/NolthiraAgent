@@ -2,11 +2,11 @@ import os
 import asyncio
 import datetime
 import re
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 import httpx
 
-from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list
+from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list, save_attachment_bytes
 
 
 TELEGRAM_BOT_COMMANDS = [
@@ -218,6 +218,48 @@ class TelegramGateway(BaseGateway):
                     ok = False
         return ok
 
+    async def _collect_attachments(self, client: httpx.AsyncClient, msg: Dict[str, Any], chat_id: str) -> List[Dict[str, Any]]:
+        """Download documents/photos/videos sent with a message and save them to the workspace."""
+        items: List[Tuple[str, str, str]] = []  # (file_id, filename, mime)
+        doc = msg.get("document")
+        if isinstance(doc, dict) and doc.get("file_id"):
+            items.append((doc["file_id"], doc.get("file_name") or "document", doc.get("mime_type", "")))
+        photos = msg.get("photo")
+        if isinstance(photos, list) and photos:
+            best = photos[-1]  # Telegram lists sizes ascending; take the largest
+            if isinstance(best, dict) and best.get("file_id"):
+                items.append((best["file_id"], "photo.jpg", "image/jpeg"))
+        for key, default in (("video", "video.mp4"), ("video_note", "video_note.mp4"), ("animation", "animation.mp4")):
+            obj = msg.get(key)
+            if isinstance(obj, dict) and obj.get("file_id"):
+                items.append((obj["file_id"], obj.get("file_name") or default, obj.get("mime_type", "")))
+        # A voice note is transcribed elsewhere; keep plain audio files as attachments.
+        audio = msg.get("audio")
+        if isinstance(audio, dict) and audio.get("file_id") and not msg.get("voice"):
+            items.append((audio["file_id"], audio.get("file_name") or "audio.mp3", audio.get("mime_type", "")))
+
+        saved: List[Dict[str, Any]] = []
+        for file_id, filename, mime in items:
+            try:
+                f_resp = await client.get(self._api_url("getFile"), params={"file_id": file_id}, timeout=15.0)
+                info = f_resp.json() if f_resp.status_code == 200 else {}
+                file_path = (info.get("result") or {}).get("file_path")
+                if not file_path:
+                    # Bot API refuses files above 20 MB
+                    self.log("WARN", f"Telegram getFile failed for {filename}: {str(info.get('description', f_resp.status_code))[:120]}")
+                    continue
+                dl = await client.get(f"https://api.telegram.org/file/bot{self.token}/{file_path}", timeout=60.0)
+                if dl.status_code != 200:
+                    continue
+                if "." not in filename and "." in file_path.rsplit("/", 1)[-1]:
+                    filename += "." + file_path.rsplit(".", 1)[-1]
+                rec = save_attachment_bytes(dl.content, filename, "telegram", chat_id, mime)
+                if rec:
+                    saved.append(rec)
+            except Exception as exc:
+                self.log("WARN", f"Telegram attachment download failed: {exc}")
+        return saved
+
     async def _handle_update(self, client: httpx.AsyncClient, update: Dict[str, Any]):
         msg = update.get("message") or update.get("edited_message")
         if not msg:
@@ -250,7 +292,9 @@ class TelegramGateway(BaseGateway):
                 except Exception:
                     pass
 
-        if not text or not chat_id:
+        attachments = await self._collect_attachments(client, msg, chat_id) if chat_id else []
+
+        if (not text and not attachments) or not chat_id:
             return
 
         # In groups, respond when mentioned or replied to, unless group messages are explicitly routed
@@ -275,6 +319,7 @@ class TelegramGateway(BaseGateway):
             is_group=is_group,
             message_id=str(msg.get("message_id", "")),
             metadata={"raw": msg},
+            attachments=attachments,
         )
 
         stop_typing = asyncio.Event()

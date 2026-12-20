@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list
+from .base import BaseGateway, GatewayMessage, MAX_ATTACHMENT_BYTES, chunk_text, parse_allow_list, save_attachment_bytes
 
 
 class _AsyncWebSocket:
@@ -287,7 +287,21 @@ class DiscordGateway(BaseGateway):
             if not allowed_channels and not content.startswith("/"):
                 return
 
-        if not content:
+        attachments: List[Dict[str, Any]] = []
+        for att in data.get("attachments") or []:
+            url = att.get("url")
+            if not url or int(att.get("size") or 0) > MAX_ATTACHMENT_BYTES:
+                continue
+            try:
+                r = await client.get(url, timeout=60.0, follow_redirects=True)
+                if r.status_code == 200:
+                    rec = save_attachment_bytes(r.content, att.get("filename") or "file", "discord", channel_id, att.get("content_type", ""))
+                    if rec:
+                        attachments.append(rec)
+            except Exception as exc:
+                self.log("WARN", f"Discord attachment download failed: {exc}")
+
+        if not content and not attachments:
             return
 
         gmsg = GatewayMessage(
@@ -300,6 +314,7 @@ class DiscordGateway(BaseGateway):
             is_group=is_group,
             message_id=msg_id,
             metadata={"raw": data},
+            attachments=attachments,
         )
 
         stop_typing = asyncio.Event()

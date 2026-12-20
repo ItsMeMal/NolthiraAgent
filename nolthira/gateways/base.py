@@ -52,6 +52,54 @@ def chunk_text(text: str, max_length: int = 4000) -> List[str]:
     return [c for c in chunks if c]
 
 
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def safe_filename(name: str, fallback: str = "file") -> str:
+    """Strip path parts and unsafe characters from a platform-supplied filename."""
+    import re
+    base = os.path.basename((name or "").replace("\\", "/")).strip()
+    base = re.sub(r"[^\w.\- ]", "_", base, flags=re.UNICODE).strip(" .")
+    return (base or fallback)[:120]
+
+
+def save_attachment_bytes(data: bytes, filename: str, platform: str, chat_id: str,
+                          mime: str = "") -> Optional[Dict[str, Any]]:
+    """Save received file bytes under <workspace>/inbox/<platform>/ and describe it.
+
+    Returns None when the file is empty or larger than MAX_ATTACHMENT_BYTES.
+    The returned path is relative to the workspace so the agent's file tools can open it.
+    """
+    if not data or len(data) > MAX_ATTACHMENT_BYTES:
+        return None
+    root = Path(config.ROOT_DIR)
+    folder = root / "inbox" / platform
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = safe_filename(filename)
+    target = folder / f"{stamp}-{uuid.uuid4().hex[:6]}-{name}"
+    target.write_bytes(data)
+    try:
+        rel = target.relative_to(root).as_posix()
+    except ValueError:
+        rel = str(target)
+    return {"path": rel, "name": name, "mime": mime, "size": len(data)}
+
+
+def describe_attachments(attachments: List[Dict[str, Any]]) -> str:
+    """Text block telling the agent which files the user sent and how to open them."""
+    if not attachments:
+        return ""
+    lines = ["[Pengguna mengirim file — sudah tersimpan di workspace:]"]
+    for a in attachments:
+        ext = os.path.splitext(a.get("name", ""))[1].lower()
+        hint = "gambar → pakai view_image" if ext in IMAGE_EXTS else "baca dengan read_file / tool yang sesuai"
+        size_kb = max(1, int(a.get("size", 0)) // 1024)
+        lines.append(f"- {a['path']} ({a.get('name','')}, {size_kb} KB) — {hint}")
+    return "\n".join(lines)
+
+
 @dataclass
 class GatewayMessage:
     """Normalized incoming message from any messaging gateway platform."""
@@ -64,6 +112,8 @@ class GatewayMessage:
     is_group: bool = False
     message_id: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Files received with the message: [{"path": <workspace-relative path>, "name": str, "mime": str, "size": int}]
+    attachments: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -233,10 +283,11 @@ class BaseGateway(ABC):
             )
 
         text = (msg.text or "").strip()
-        if not text:
+        attachments = list(getattr(msg, "attachments", None) or [])
+        if not text and not attachments:
             return None
 
-        cmd = text.lower().split()[0]
+        cmd = text.lower().split()[0] if text else ""
 
         # Route CLI command equivalents before treating message text as an AI prompt.
         command_reply = await self.command_router.handle(msg, text, cmd)
@@ -494,7 +545,11 @@ class BaseGateway(ABC):
                 enable_learning_capture=False,
             )
             self.log("INFO", f"Handling message from {msg.username or msg.user_id} in chat {msg.chat_id}")
-            task = asyncio.create_task(agent.run(text))
+            agent_input = text
+            if attachments:
+                note = describe_attachments(attachments)
+                agent_input = f"{text}\n\n{note}" if text else note
+            task = asyncio.create_task(agent.run(agent_input))
             self._active_tasks[msg.chat_id] = task
             try:
                 reply = await task

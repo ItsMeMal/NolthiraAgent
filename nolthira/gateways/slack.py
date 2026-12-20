@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from .base import BaseGateway, GatewayMessage, chunk_text, parse_allow_list
+from .base import BaseGateway, GatewayMessage, MAX_ATTACHMENT_BYTES, chunk_text, parse_allow_list, save_attachment_bytes
 
 
 def parse_slack_api_response(data: Any, status_code: int, operation: str) -> Optional[str]:
@@ -163,7 +163,22 @@ class SlackGateway(BaseGateway):
                                 if not uid or uid == bot_user_id or m.get("bot_id"):
                                     continue
                                 txt = (m.get("text") or "").strip()
-                                if not txt:
+                                attachments = []
+                                for f in m.get("files") or []:
+                                    furl = f.get("url_private_download") or f.get("url_private")
+                                    if not furl or int(f.get("size") or 0) > MAX_ATTACHMENT_BYTES:
+                                        continue
+                                    try:
+                                        fr = await client.get(furl, headers=headers, follow_redirects=True, timeout=60.0)
+                                        if fr.status_code == 200 and not fr.headers.get("content-type", "").startswith("text/html"):
+                                            rec = save_attachment_bytes(fr.content, f.get("name") or "file", "slack", ch_id, f.get("mimetype", ""))
+                                            if rec:
+                                                attachments.append(rec)
+                                        else:
+                                            self.log("WARN", "Slack file download refused — the bot needs the files:read scope")
+                                    except Exception as exc:
+                                        self.log("WARN", f"Slack file download failed: {exc}")
+                                if not txt and not attachments:
                                     continue
                                 gmsg = GatewayMessage(
                                     platform="slack",
@@ -171,6 +186,7 @@ class SlackGateway(BaseGateway):
                                     chat_id=ch_id,
                                     text=txt,
                                     message_id=ts,
+                                    attachments=attachments,
                                 )
                                 reply = await self.process_message(gmsg)
                                 if reply:

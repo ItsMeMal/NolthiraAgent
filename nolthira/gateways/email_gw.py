@@ -6,6 +6,7 @@ IMAP + SMTP Email Gateway adapter built with Python stdlib (imaplib, smtplib, em
 import asyncio
 import datetime
 import email
+import email.header
 import imaplib
 import os
 import smtplib
@@ -13,7 +14,7 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 from typing import List, Optional
 
-from .base import BaseGateway, GatewayMessage, parse_allow_list
+from .base import BaseGateway, GatewayMessage, parse_allow_list, save_attachment_bytes
 
 
 class EmailGateway(BaseGateway):
@@ -68,10 +69,10 @@ class EmailGateway(BaseGateway):
             self.last_error = str(exc)
             return False
 
-    def _imap_fetch_unseen_sync(self) -> List[tuple[str, str, str]]:
-        """Return list of (sender_addr, subject, body_text) for unseen messages."""
+    def _imap_fetch_unseen_sync(self) -> List[tuple[str, str, str, list]]:
+        """Return list of (sender_addr, subject, body_text, attachments) for unseen messages."""
         port = int(os.getenv("EMAIL_IMAP_PORT", "993"))
-        out: List[tuple[str, str, str]] = []
+        out: List[tuple[str, str, str, list]] = []
         with imaplib.IMAP4_SSL(self.imap_host, port) as M:
             M.login(self.email_user, self.email_pass)
             M.select("INBOX")
@@ -100,8 +101,18 @@ class EmailGateway(BaseGateway):
                     payload = parsed.get_payload(decode=True)
                     if payload:
                         body = payload.decode(errors="replace")
-                if sender_addr and (body or subj):
-                    out.append((sender_addr, subj, body.strip() or subj))
+                attachments: list = []
+                if parsed.is_multipart():
+                    for part in parsed.walk():
+                        fname = part.get_filename()
+                        if not fname:
+                            continue
+                        payload = part.get_payload(decode=True)
+                        rec = save_attachment_bytes(payload or b"", email.header.make_header(email.header.decode_header(fname)).__str__(), "email", sender_addr, part.get_content_type())
+                        if rec:
+                            attachments.append(rec)
+                if sender_addr and (body or subj or attachments):
+                    out.append((sender_addr, subj, body.strip() or subj, attachments))
                 M.store(num, "+FLAGS", "\\Seen")
         return out
 
@@ -123,13 +134,14 @@ class EmailGateway(BaseGateway):
             while self.running:
                 try:
                     items = await asyncio.to_thread(self._imap_fetch_unseen_sync)
-                    for sender_addr, subj, body in items:
+                    for sender_addr, subj, body, attachments in items:
                         gmsg = GatewayMessage(
                             platform="email",
                             user_id=sender_addr,
                             chat_id=sender_addr,
                             text=f"[Subject: {subj}]\n{body}",
                             username=sender_addr,
+                            attachments=attachments,
                         )
                         reply = await self.process_message(gmsg)
                         if reply:

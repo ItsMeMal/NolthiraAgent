@@ -26,3 +26,4 @@ build/
 venv/
 .venv/
 env/
+inbox/
