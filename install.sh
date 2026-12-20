@@ -607,9 +607,9 @@ if [ ! -f "${GLOBAL_ENV}" ]; then
     else
         cat <<EOF > "${GLOBAL_ENV}"
 OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_API_KEY=your_api_key_here
-NOLTHIRA_MODEL=anthropic/claude-3.5-sonnet
-NOLTHIRA_TEMPERATURE=0.7
+OPENAI_API_KEY=
+NOLTHIRA_MODEL=
+NOLTHIRA_TEMPERATURE=0.2
 EOF
     fi
     printf "${GREEN}  [OK] Generated global config at ${GLOBAL_ENV}\n${NC}"

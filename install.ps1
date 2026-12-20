@@ -286,9 +286,9 @@ if (-not (Test-Path $globalEnv)) {
     } else {
         @"
 OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_API_KEY=your_api_key_here
-NOLTHIRA_MODEL=anthropic/claude-3.5-sonnet
-NOLTHIRA_TEMPERATURE=0.7
+OPENAI_API_KEY=
+NOLTHIRA_MODEL=
+NOLTHIRA_TEMPERATURE=0.2
 "@ | Set-Content $globalEnv -Encoding UTF8
     }
     Write-Host "  [OK] Generated global config at $globalEnv" -ForegroundColor Green
