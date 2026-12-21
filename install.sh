@@ -601,17 +601,8 @@ fi
 # 7. Setup default ~/.nolthira/.env if not present
 GLOBAL_ENV="${NOLTHIRA_HOME}/.env"
 EXAMPLE_ENV="${ENGINE_DIR}/.env.example"
-if [ ! -f "${GLOBAL_ENV}" ]; then
-    if [ -f "${EXAMPLE_ENV}" ]; then
-        cp "${EXAMPLE_ENV}" "${GLOBAL_ENV}"
-    else
-        cat <<EOF > "${GLOBAL_ENV}"
-OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_API_KEY=
-NOLTHIRA_MODEL=
-NOLTHIRA_TEMPERATURE=0.2
-EOF
-    fi
+if [ ! -f "${GLOBAL_ENV}" ] && [ -f "${EXAMPLE_ENV}" ]; then
+    cp "${EXAMPLE_ENV}" "${GLOBAL_ENV}"
     printf "${GREEN}  [OK] Generated global config at ${GLOBAL_ENV}\n${NC}"
 fi
 

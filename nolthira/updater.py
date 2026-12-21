@@ -7,11 +7,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
 from .config import config
+from .ui.update_anim import UpdateAnimator
 
 REPO_API_URL = "https://api.github.com/repos/ItsMeMal/NolthiraAgent/commits/main"
 REPO_GIT_URL = "https://github.com/ItsMeMal/NolthiraAgent.git"
@@ -230,6 +231,21 @@ async def check_for_update(force: bool = False) -> Optional[Dict[str, Any]]:
     return _update_payload(local_sha, remote_sha, message)
 
 
+async def _run(args: List[str], timeout: float, env: Optional[Dict[str, str]] = None) -> "subprocess.CompletedProcess[str]":
+    """Run a command in a worker thread so the update animation keeps rendering."""
+    return await asyncio.to_thread(
+        subprocess.run, args, capture_output=True, text=True, timeout=timeout, check=False, env=env,
+    )
+
+
+def _parse_shortstat(text: str) -> Tuple[int, int, int]:
+    """'9 files changed, 312 insertions(+), 48 deletions(-)' -> (9, 312, 48)."""
+    nums = {"file": 0, "insertion": 0, "deletion": 0}
+    for m in re.finditer(r"(\d+) (file|insertion|deletion)", text):
+        nums[m.group(2)] = int(m.group(1))
+    return nums["file"], nums["insertion"], nums["deletion"]
+
+
 async def perform_update(console: Any) -> bool:
     """Fast-forward the engine checkout (or reset clean managed engine if diverged) and refresh dependencies."""
     managed_dir = config.NOLTHIRA_HOME / "engine"
@@ -243,70 +259,87 @@ async def perform_update(console: Any) -> bool:
         console.print(f"  Expected location: {engine_dir}\n")
         return False
 
-    console.print("\n  [bold #00ffd7]⚡ Updating Nolthira Agent Engine...[/bold #00ffd7]\n")
+    is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
+    requirements = engine_dir / ("requirements-termux.txt" if is_termux else "requirements.txt")
+    do_cleanup = engine_dir == config.NOLTHIRA_HOME / "engine"
+    do_deps = requirements.is_file()
+
+    names = ["Memeriksa perubahan lokal", "Mengambil dari GitHub", "Menerapkan pembaruan"]
+    idx_clean = idx_deps = -1
+    if do_cleanup:
+        idx_clean = len(names)
+        names.append("Membersihkan workspace engine")
+    if do_deps:
+        idx_deps = len(names)
+        names.append("Menyinkronkan dependensi")
+
+    ui = UpdateAnimator(console, names)
+    if not ui.animated:
+        console.print("\n  [bold #00ffd7]⚡ Updating Nolthira Agent Engine...[/bold #00ffd7]\n")
+    await ui.start()
+    old_sha = get_local_commit(engine_dir) or ""
+
+    async def fail(message: str, *extra: str) -> bool:
+        await ui.close()
+        console.print(message)
+        for line in extra:
+            console.print(line)
+        return False
+
     try:
-        status = subprocess.run(
-            ["git", "-C", str(engine_dir), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
+        ui.begin(0)
+        status = await _run(["git", "-C", str(engine_dir), "status", "--porcelain"], 5.0)
         if status.returncode != 0:
-            console.print(f"  [bold red]Git status failed:[/bold red] {status.stderr.strip()}")
-            return False
+            return await fail(f"  [bold red]Git status failed:[/bold red] {status.stderr.strip()}")
         if status.stdout.strip():
-            console.print(
+            return await fail(
                 "  [yellow]Update stopped: local engine changes were detected. "
                 "Commit or stash them before updating; nothing was discarded.[/yellow]\n"
             )
-            return False
+        ui.done(0, "bersih · tidak ada yang dibuang")
 
-        console.print("  [dim]⠋ Fetching latest changes from GitHub...[/dim]")
-        fetch = subprocess.run(
-            ["git", "-C", str(engine_dir), "fetch", "origin", "main", "--quiet"],
-            capture_output=True,
-            text=True,
-            timeout=45.0,
-            check=False,
-        )
+        ui.begin(1)
+        fetch = await _run(["git", "-C", str(engine_dir), "fetch", "origin", "main", "--quiet"], 45.0)
         if fetch.returncode != 0:
-            console.print(f"  [bold red]Git fetch failed:[/bold red] {fetch.stderr.strip()}")
-            return False
+            return await fail(f"  [bold red]Git fetch failed:[/bold red] {fetch.stderr.strip()}")
+        ahead = await _run(["git", "-C", str(engine_dir), "rev-list", "--count", "HEAD..FETCH_HEAD"], 10.0)
+        n_commits = int(ahead.stdout.strip()) if ahead.returncode == 0 and ahead.stdout.strip().isdigit() else 0
+        ui.done(1, f"origin/main · {n_commits} commit baru")
 
-        pull = subprocess.run(
-            ["git", "-C", str(engine_dir), "merge", "--ff-only", "FETCH_HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=45.0,
-            check=False,
-        )
+        ui.begin(2)
+        pull = await _run(["git", "-C", str(engine_dir), "merge", "--ff-only", "FETCH_HEAD"], 45.0)
+        how = "fast-forward"
         if pull.returncode != 0:
             if is_managed_engine:
-                prev_sha = (get_local_commit(engine_dir) or "unknown")[:7]
-                console.print(
-                    f"  [yellow]Managed engine branch diverged from origin/main (was {prev_sha}); syncing cleanly...[/yellow]"
-                )
-                reset = subprocess.run(
-                    ["git", "-C", str(engine_dir), "reset", "--hard", "FETCH_HEAD"],
-                    capture_output=True,
-                    text=True,
-                    timeout=45.0,
-                    check=False,
-                )
+                prev_sha = (old_sha or "unknown")[:7]
+                if not ui.animated:
+                    console.print(
+                        f"  [yellow]Managed engine branch diverged from origin/main (was {prev_sha}); syncing cleanly...[/yellow]"
+                    )
+                reset = await _run(["git", "-C", str(engine_dir), "reset", "--hard", "FETCH_HEAD"], 45.0)
                 if reset.returncode != 0:
-                    console.print(f"  [bold red]Managed engine reset failed:[/bold red] {reset.stderr.strip()}")
-                    return False
+                    return await fail(f"  [bold red]Managed engine reset failed:[/bold red] {reset.stderr.strip()}")
+                how = f"disinkronkan ulang (sebelumnya {prev_sha})"
             else:
-                console.print(f"  [bold red]Fast-forward update failed:[/bold red] {pull.stderr.strip()}")
-                return False
-        console.print("  [bold #22c55e]✔[/bold #22c55e] Git repository updated successfully.")
-
+                return await fail(f"  [bold red]Fast-forward update failed:[/bold red] {pull.stderr.strip()}")
+        new_sha = get_local_commit(engine_dir) or ""
+        files = added = deleted = 0
+        message = ""
+        if old_sha and new_sha:
+            stat = await _run(["git", "-C", str(engine_dir), "diff", "--shortstat", old_sha, new_sha], 10.0)
+            if stat.returncode == 0:
+                files, added, deleted = _parse_shortstat(stat.stdout)
+        if new_sha:
+            log = await _run(["git", "-C", str(engine_dir), "log", "-1", "--format=%s", new_sha], 10.0)
+            message = log.stdout.strip() if log.returncode == 0 else ""
+        ui.stats(n_commits, files, added, deleted)
+        ui.version(old_sha or new_sha, new_sha or old_sha, message)
+        ui.done(2, f"{how} · {files} file · +{added} −{deleted}")
     except (OSError, subprocess.SubprocessError) as exc:
-        console.print(f"  [bold red]Update failed:[/bold red] {exc}")
-        return False
+        return await fail(f"  [bold red]Update failed:[/bold red] {exc}")
 
-    if engine_dir == config.NOLTHIRA_HOME / "engine":
+    if do_cleanup:
+        ui.begin(idx_clean)
         for target in ("website", "tests", "install.sh", "install.ps1", "wrangler.toml"):
             path = engine_dir / target
             if path.is_dir():
@@ -316,11 +349,10 @@ async def perform_update(console: Any) -> bool:
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
-        console.print("  [bold #22c55e]✔[/bold #22c55e] Engine runtime workspace cleaned.")
+        ui.done(idx_clean, "cache lama dihapus")
 
-    is_termux = bool(os.environ.get("TERMUX_VERSION")) or "/com.termux/" in os.environ.get("PREFIX", "")
-    requirements = engine_dir / ("requirements-termux.txt" if is_termux else "requirements.txt")
-    if requirements.is_file():
+    if do_deps:
+        ui.begin(idx_deps)
         venv_python = (
             config.NOLTHIRA_HOME / "venv" / "Scripts" / "python.exe"
             if sys.platform == "win32"
@@ -333,13 +365,7 @@ async def perform_update(console: Any) -> bool:
             getprop = shutil.which("getprop")
             if getprop:
                 try:
-                    api_level = subprocess.run(
-                        [getprop, "ro.build.version.sdk"],
-                        capture_output=True,
-                        text=True,
-                        timeout=3.0,
-                        check=False,
-                    ).stdout.strip()
+                    api_level = (await _run([getprop, "ro.build.version.sdk"], 3.0)).stdout.strip()
                     if api_level.isdigit():
                         dependency_env["ANDROID_API_LEVEL"] = api_level
                 except (OSError, subprocess.SubprocessError):
@@ -351,36 +377,22 @@ async def perform_update(console: Any) -> bool:
                     "--extra-index-url", "https://eutalix.github.io/android-pydantic-core/",
                     "--only-binary=pydantic-core",
                 ])
-            sync = subprocess.run(
-                pip_args,
-                capture_output=True,
-                text=True,
-                timeout=dependency_timeout,
-                check=False,
-                env=dependency_env,
-            )
+            sync = await _run(pip_args, dependency_timeout, dependency_env)
             if sync.returncode != 0:
-                console.print(
-                    f"  [yellow]Core dependency refresh warning:[/yellow] {sync.stderr.strip()[-600:]}"
-                )
+                ui.done(idx_deps, f"peringatan: {sync.stderr.strip()[-160:] or 'pip gagal'}", warn=True)
             elif is_termux:
-                console.print("  [bold #22c55e]✔[/bold #22c55e] Core dependencies synchronized (Termux GUI packages skipped).")
+                ui.done(idx_deps, "core siap (paket GUI Termux dilewati)")
             else:
-                desktop_sync = subprocess.run(
+                desktop_sync = await _run(
                     [python_executable, "-m", "pip", "install", f"{engine_dir}[desktop]", "--quiet"],
-                    capture_output=True,
-                    text=True,
-                    timeout=dependency_timeout,
-                    check=False,
+                    dependency_timeout,
                 )
                 if desktop_sync.returncode == 0:
-                    console.print("  [bold #22c55e]✔[/bold #22c55e] Core and desktop dependencies synchronized.")
+                    ui.done(idx_deps, "core + desktop siap")
                 else:
-                    console.print(
-                        f"  [yellow]Desktop dependency refresh warning:[/yellow] {desktop_sync.stderr.strip()[-600:]}"
-                    )
+                    ui.done(idx_deps, f"peringatan desktop: {desktop_sync.stderr.strip()[-160:] or 'pip gagal'}", warn=True)
         except (OSError, subprocess.SubprocessError) as exc:
-            console.print(f"  [yellow]Dependency refresh warning:[/yellow] {exc}")
+            ui.done(idx_deps, f"peringatan: {exc}", warn=True)
 
     try:
         CACHE_FILE.unlink(missing_ok=True)
@@ -388,8 +400,12 @@ async def perform_update(console: Any) -> bool:
         pass
 
     new_sha = get_local_commit(engine_dir) or "latest"
-    console.print(
-        f"\n  [bold #22c55e]✨ Nolthira Agent updated to [{new_sha[:7]}].[/bold #22c55e]"
-    )
-    console.print("  [dim]Restart Nolthira to load the updated engine.[/dim]\n")
+    headline = f"✨ Nolthira Agent diperbarui ke [{new_sha[:7]}]"
+    hint = "Restart Nolthira untuk memuat versi baru."
+    if ui.animated:
+        ui.finish(headline, hint)
+        await ui.close(hold=1.4)
+    else:
+        console.print(f"\n  [bold #22c55e]{headline}.[/bold #22c55e]")
+        console.print(f"  [dim]{hint}[/dim]\n")
     return True

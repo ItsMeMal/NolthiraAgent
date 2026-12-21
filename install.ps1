@@ -280,17 +280,8 @@ try {
 # 7. Setup default ~/.nolthira/.env if not present
 $globalEnv = Join-Path $nolthiraHome ".env"
 $exampleEnv = Join-Path $engineDir ".env.example"
-if (-not (Test-Path $globalEnv)) {
-    if (Test-Path $exampleEnv) {
-        Copy-Item $exampleEnv $globalEnv
-    } else {
-        @"
-OPENAI_API_BASE=https://openrouter.ai/api/v1
-OPENAI_API_KEY=
-NOLTHIRA_MODEL=
-NOLTHIRA_TEMPERATURE=0.2
-"@ | Set-Content $globalEnv -Encoding UTF8
-    }
+if (-not (Test-Path $globalEnv) -and (Test-Path $exampleEnv)) {
+    Copy-Item $exampleEnv $globalEnv
     Write-Host "  [OK] Generated global config at $globalEnv" -ForegroundColor Green
 }
 
