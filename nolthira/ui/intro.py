@@ -51,8 +51,13 @@ def _git_branch(root: Path) -> str:
 
 
 def min_width(logo: List[str], tag_width: int = 40) -> int:
-    """Smallest terminal width the framed intro needs."""
+    """Smallest terminal width the framed intro needs (tag_width=0: compact layout without the side tagline)."""
     return _PIKO_COL + max(len(r) for r in logo) + 3 + tag_width + 4 + 2
+
+
+def is_compact(logo: List[str], total: int) -> bool:
+    """True when the frame is too narrow for the side tagline (mode/provider move into the title bar)."""
+    return total + 2 < min_width(logo)
 
 
 def build_intro_frame(t: float, frame: int, *, logo: List[str], gradient: List[str], total: int,
@@ -92,7 +97,8 @@ def build_intro_frame(t: float, frame: int, *, logo: List[str], gradient: List[s
     out = Text(no_wrap=True, overflow="crop")
 
     # top border + title
-    title = " ✦ nolthira "
+    compact = is_compact(logo, total)
+    title = f" ✦ Nolthira · {mode_icon} {mode_label} " if compact else " ✦ Nolthira "
     out.append("╭", style=edge(0)); out.append("─", style=edge(1)); x = 2
     for i, ch in enumerate(title):
         sty = "bold #00ffd7"
@@ -153,7 +159,7 @@ def build_intro_frame(t: float, frame: int, *, logo: List[str], gradient: List[s
                 sty = scene._mix(base, "#ffffff", .75 * (1 - near / 7)) if (t >= 1.3 and not settled and near < 7) else base
                 line.append(ch, style="bold " + sty)
         line.append("   ")
-        if r in (1, 2, 4):
+        if r in (1, 2, 4) and not compact:
             idx = {1: 0, 2: 1, 4: 2}[r]
             txt = tag[idx]
             k = int(len(txt) * min(1, max(0, tag_prog - (0.0 if r == 1 else .25 if r == 2 else .5)) * 1.6))
@@ -240,7 +246,7 @@ def play_intro(console: Console, *, logo: List[str], gradient: List[str], model:
     try:
         width = console.width
         height = console.size.height
-        if not console.is_terminal or width < min_width(logo) or height < TOTAL_ROWS + 2:
+        if not console.is_terminal or width < min_width(logo, 0) or height < TOTAL_ROWS + 2:
             return False
         total = min(width - 2, 170)
         cwd = os.getcwd()

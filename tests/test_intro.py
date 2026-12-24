@@ -41,3 +41,22 @@ class IntroTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompactIntroTests(unittest.TestCase):
+    def test_compact_layout_fits_narrow_terminal(self):
+        import io
+        from rich.console import Console
+        from nolthira.ui import intro, tui
+
+        self.assertTrue(intro.min_width(tui.RAW_LOGO, 0) < intro.min_width(tui.RAW_LOGO))
+        for width, compact in ((130, True), (156, False)):
+            total = width - 2
+            self.assertEqual(intro.is_compact(tui.RAW_LOGO, total), compact)
+            frame = intro.build_intro_frame(
+                5.0, 100, logo=tui.RAW_LOGO, gradient=tui.GRADIENT_COLORS, total=total, model="m", session="s",
+                provider="p", skills=1, tools=1, mode_icon="◈", mode_label="AUTO", cwd="/x", header_right=" x ")
+            lines = frame.plain.split("\n")
+            self.assertEqual({len(l) for l in lines}, {total})
+            self.assertIn("Nolthira", lines[0])
+            self.assertEqual("AUTO" in lines[0], compact)

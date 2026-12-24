@@ -156,7 +156,7 @@ class UpdateView:
         right = lambda y: (TOTAL - 1) + y
         out = Text(no_wrap=True, overflow="crop")
 
-        title = " ✦ nolthira · update "
+        title = " ✦ Nolthira · update "
         out.append("╭", style=border(0))
         out.append("─", style=border(1))
         x = 2
